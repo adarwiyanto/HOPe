@@ -98,7 +98,8 @@ $isOwner = current_user_is_owner();
           <div class="chev">▾</div>
         </button>
         <div class="submenu" id="m-stok">
-          <?php if ($can('inventory.stocks')): ?><a href="<?php echo e(base_url('admin/stocks.php')); ?>">Daftar Stok</a><?php endif; ?>
+          <?php if ($can('inventory.stocks')): ?><a href="<?php echo e(base_url('admin/dapur_receipts.php')); ?>">Penerimaan Dapur Adena</a>
+          <a href="<?php echo e(base_url('admin/stocks.php')); ?>">Daftar Stok</a><?php endif; ?>
           <?php if ($can('stock_opname')): ?><a href="<?php echo e(base_url('admin/stock_opname.php')); ?>">Stok Opname</a><?php endif; ?>
           <?php if ($can('stock_opname', 'approve')): ?><a href="<?php echo e(base_url('admin/stock_opname_approval.php')); ?>">Approval Opname</a><?php endif; ?>
           <?php if ($can('inventory.stocks')): ?><a href="<?php echo e(base_url('admin/stock_card.php')); ?>">Kartu Stok</a><?php endif; ?>
