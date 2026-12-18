@@ -1,0 +1,22 @@
+name: Dapur integration checks
+on:
+  pull_request:
+    paths:
+      - 'api/dapur.php'
+      - 'core/hope_dapur_connection.php'
+      - 'core/dapur_receipt_schema.php'
+      - 'admin/dapur_receipts.php'
+      - 'tests/hope_connection_test.php'
+      - '.github/workflows/dapur-integration-check.yml'
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: PHP syntax
+        run: |
+          for file in api/dapur.php core/hope_dapur_connection.php core/dapur_receipt_schema.php admin/dapur_receipts.php tests/hope_connection_test.php; do
+            php -l "$file" || exit 1
+          done
+      - name: Configuration checks
+        run: php tests/hope_connection_test.php

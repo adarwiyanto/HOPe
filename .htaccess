@@ -23,3 +23,11 @@ RedirectMatch 404 ^/\.git
   Header set Permissions-Policy "geolocation=(), microphone=(), camera=()"
   Header set X-Frame-Options "DENY"
 </IfModule>
+
+<IfModule mod_setenvif.c>
+  SetEnvIfNoCase Authorization "^(.*)$" HTTP_AUTHORIZATION=$1
+</IfModule>
+
+<Files "config.php">
+  Require all denied
+</Files>
