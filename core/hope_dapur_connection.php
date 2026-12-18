@@ -38,7 +38,7 @@ function hope_dapur_token_ready(): bool {
 }
 function hope_dapur_request(string $url, ?array $body=null): array {
     $token = hope_dapur_token();
-    if (strlen($token) < 32) throw new RuntimeException('Token integrasi belum tersedia atau kurang dari 32 karakter pada server ini.');
+    if (strlen($token) < 32) throw new RuntimeException('Token otomatis belum tersedia. Periksa izin folder privat integrasi pada server.');
     if (!function_exists('curl_init')) throw new RuntimeException('Ekstensi PHP cURL belum aktif.');
     $ch = curl_init($url);
     $options = [
