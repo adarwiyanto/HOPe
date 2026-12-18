@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once __DIR__.'/../core/db.php';
+require_once __DIR__.'/../core/dapur_receipt_schema.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 function dapur_response(array $data,int $code=200): never {http_response_code($code);echo json_encode($data,JSON_UNESCAPED_UNICODE);exit;}
@@ -15,6 +16,7 @@ try{
         dapur_response(['ok'=>true,'products'=>$products,'branches'=>$branches]);
     }
     if($_SERVER['REQUEST_METHOD']!=='POST'||$action!=='shipment') dapur_response(['ok'=>false],405);
+    if(dapur_receipt_schema_missing($db)) dapur_response(['ok'=>false,'error'=>'receipt_schema_not_installed'],503);
     $p=json_decode(file_get_contents('php://input'),true,512,JSON_THROW_ON_ERROR);
     $no=(string)($p['shipment_no']??''); $pid=(int)($p['product_id']??0);$branch=(int)($p['branch_id']??0);$qty=$p['qty']??null;$cost=$p['unit_cost']??null;$price=$p['transfer_price']??null;$unit=(string)($p['unit']??'');
     if(!preg_match('/^HSH-[0-9]{8}-[A-F0-9]{16}$/D',$no)||$pid<=0||$branch<=0||!is_numeric($qty)||!is_numeric($cost)||!is_numeric($price)||!is_finite((float)$qty)||!is_finite((float)$cost)||!is_finite((float)$price)||(float)$qty<=0||(float)$cost<0||(float)$price<0) dapur_response(['ok'=>false],422);
