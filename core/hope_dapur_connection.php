@@ -1,19 +1,44 @@
 <?php
 declare(strict_types=1);
 
-// Keep the shared token in the server environment or the private config.php.
+// Both production sites run under the same cPanel account. The private key is
+// outside every document root and is never committed or exposed to a browser.
 function hope_dapur_token(): string {
-    $token = getenv('HOPE_DAPUR_API_TOKEN');
-    if (is_string($token) && trim($token) !== '') return trim($token);
-    $cfg = app_config();
-    return trim((string)($cfg['integrations']['hope_dapur_token'] ?? ''));
+    static $cached = null;
+    if ($cached !== null) return $cached;
+    $dir = getenv('HOPE_DAPUR_PRIVATE_DIR') ?: '/home/adey8293/private';
+    $path = $dir.'/hope-dapur-integration.key';
+    if (!is_dir($dir) || !is_writable($dir)) return '';
+    if (is_link($path)) return '';
+    $oldMask = umask(0077);
+    try { $handle = @fopen($path, 'c+'); }
+    finally { umask($oldMask); }
+    if (!$handle) return '';
+    try {
+        if (!flock($handle, LOCK_EX)) return '';
+        $stat = fstat($handle);
+        if (!$stat || ($stat['mode'] & 0170000) !== 0100000 || !@chmod($path, 0600)) return '';
+        rewind($handle);
+        $token = trim((string)stream_get_contents($handle));
+        if ($token === '') {
+            $token = bin2hex(random_bytes(32));
+            rewind($handle);
+            if (!ftruncate($handle, 0) || fwrite($handle, $token) !== strlen($token) || !fflush($handle)) return '';
+        }
+        if (!preg_match('/^[a-f0-9]{64}$/D', $token)) return '';
+        $cached = $token;
+        return $cached;
+    } finally {
+        flock($handle, LOCK_UN);
+        fclose($handle);
+    }
 }
 function hope_dapur_token_ready(): bool {
     return strlen(hope_dapur_token()) >= 32;
 }
 function hope_dapur_request(string $url, ?array $body=null): array {
     $token = hope_dapur_token();
-    if (strlen($token) < 32) throw new RuntimeException('Token integrasi belum tersedia atau kurang dari 32 karakter pada server ini.');
+    if (strlen($token) < 32) throw new RuntimeException('Token otomatis belum tersedia. Periksa izin folder privat integrasi pada server.');
     if (!function_exists('curl_init')) throw new RuntimeException('Ekstensi PHP cURL belum aktif.');
     $ch = curl_init($url);
     $options = [
