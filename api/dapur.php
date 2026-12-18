@@ -2,14 +2,24 @@
 declare(strict_types=1);
 require_once __DIR__.'/../core/db.php';
 require_once __DIR__.'/../core/dapur_receipt_schema.php';
+require_once __DIR__.'/../core/hope_dapur_connection.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 function dapur_response(array $data,int $code=200): never {http_response_code($code);echo json_encode($data,JSON_UNESCAPED_UNICODE);exit;}
-$secret=(string)getenv('HOPE_DAPUR_API_TOKEN');
+$secret=hope_dapur_token();
 $header=(string)($_SERVER['HTTP_AUTHORIZATION']??$_SERVER['REDIRECT_HTTP_AUTHORIZATION']??'');
+if($header==='' && function_exists('apache_request_headers')){
+    foreach(apache_request_headers() as $name=>$value) if(strtolower((string)$name)==='authorization') $header=(string)$value;
+}
 if(strlen($secret)<32 || !hash_equals('Bearer '.$secret,$header)) dapur_response(['ok'=>false],401);
 try{
     $db=db(); $db->exec("SET time_zone='+07:00'"); $action=$_GET['action']??'';
+    if($_SERVER['REQUEST_METHOD']==='GET' && $action==='status'){
+        $missing=dapur_receipt_schema_missing($db);
+        $db->query("SELECT id,name,product_type,base_unit,track_stock FROM products LIMIT 0");
+        $db->query("SELECT id,branch_name,is_active FROM branches LIMIT 0");
+        dapur_response(['ok'=>true,'catalog_ready'=>true,'receipt_ready'=>!$missing]);
+    }
     if($_SERVER['REQUEST_METHOD']==='GET' && $action==='products'){
         $products=$db->query("SELECT id,name,product_type,base_unit FROM products WHERE product_type='raw_material' AND track_stock=1 ORDER BY id")->fetchAll();
         $branches=$db->query("SELECT id,branch_name FROM branches WHERE is_active=1 ORDER BY id")->fetchAll();

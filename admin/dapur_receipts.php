@@ -3,6 +3,7 @@ require_once __DIR__.'/../core/auth.php';
 require_once __DIR__.'/../core/csrf.php';
 require_once __DIR__.'/../core/inventory.php';
 require_once __DIR__.'/../core/dapur_receipt_schema.php';
+require_once __DIR__.'/../core/hope_dapur_connection.php';
 start_secure_session();require_admin();$u=current_user();
 $uid=(int)($u['id']??0);
 if(!has_menu_access($uid,'inventory','view')){http_response_code(403);exit('Akses ditolak.');}
@@ -15,6 +16,7 @@ $schemaChecked=false;
 $rows=[];
 $listLoaded=false;
 $isOwner=current_user_is_owner();
+$connectionReport=null;
 
 // Keep the page layout visible even if the schema check or migration fails.
 try{
@@ -28,7 +30,15 @@ try{
     $err='Pemeriksaan database penerimaan gagal. Hubungi administrator.';
 }
 
-if($_SERVER['REQUEST_METHOD']==='POST' && $schemaChecked && ($_POST['action']??'')==='install_schema'){
+if($_SERVER['REQUEST_METHOD']==='POST' && ($_POST['action']??'')==='diagnose'){
+    csrf_check();
+    $connectionReport=['checked_at'=>date('Y-m-d H:i:s'),'remote'=>null,'error'=>''];
+    try {
+        $connectionReport['remote']=hope_dapur_request('https://dapur.adena.co.id/api/hope_status.php');
+    } catch(Throwable $e) {
+        $connectionReport['error']=$e->getMessage();
+    }
+}elseif($_SERVER['REQUEST_METHOD']==='POST' && $schemaChecked && ($_POST['action']??'')==='install_schema'){
     csrf_check();
     if(!$isOwner){http_response_code(403);exit('Akses ditolak.');}
     if($schemaReady){redirect(base_url('admin/dapur_receipts.php'));}
@@ -93,6 +103,24 @@ $customCss=setting('custom_css','');
       <div class="card" style="margin-bottom:16px">
         <h3 style="margin-top:0">Penerimaan Dapur Adena</h3>
         <p style="margin-bottom:0;color:var(--muted)">Konfirmasi bahan baku yang dikirim dari Dapur Adena untuk menambah stok HOPe.</p>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <h3>Status integrasi Dapur</h3>
+        <p>Token server <b><?=hope_dapur_token_ready()?'Tersedia':'Belum dikonfigurasi'?></b></p>
+        <p>Database penerimaan <b><?=$schemaReady?'Aktif':'Belum aktif'?></b></p>
+        <?php if($connectionReport): ?>
+          <p>Terakhir diperiksa <?=e($connectionReport['checked_at'])?></p>
+          <p>API Dapur <b><?=$connectionReport['remote']?'Terhubung':'Belum terhubung'?></b></p>
+          <?php if($connectionReport['remote']): ?>
+            <p>Engine Dapur <b><?=!empty($connectionReport['remote']['engine_ready'])?'Aktif':'Belum aktif'?></b></p>
+          <?php endif; ?>
+          <?php if($connectionReport['error']!==''): ?><p role="alert"><?=e($connectionReport['error'])?></p><?php endif; ?>
+        <?php endif; ?>
+        <form method="post">
+          <input type="hidden" name="_csrf" value="<?=e(csrf_token())?>">
+          <input type="hidden" name="action" value="diagnose">
+          <button class="btn" type="submit">Periksa koneksi</button>
+        </form>
       </div>
       <?php if($err!==''): ?>
         <div class="card" role="alert" style="margin-bottom:16px;border-color:#fecaca;background:#fef2f2;color:#991b1b"><?=e($err)?></div>
