@@ -7,6 +7,7 @@
   const browserBtn = root.querySelector('[data-print-window]');
   const settingsBtn = root.querySelector('[data-open-printer-settings]');
   const notice = root.querySelector('[data-receipt-bridge-notice]');
+  const isSalesReport = root.getAttribute('data-document-type') === 'sales_report';
 
   const hasBridgeMarker = () =>
     !!(window.HopeAndroidBridgeInfo && window.HopeAndroidBridgeInfo.ready);
@@ -85,6 +86,15 @@
     if (!bridge || typeof bridge.printReceipt !== 'function') {
       return { canUse: false, readyRaw: null, parsedReady: false };
     }
+    if (isSalesReport) {
+      try {
+        if (typeof bridge.supportsSalesReport !== 'function' || !bridge.supportsSalesReport()) {
+          return { canUse: false, readyRaw: null, parsedReady: false };
+        }
+      } catch (_) {
+        return { canUse: false, readyRaw: null, parsedReady: false };
+      }
+    }
     if (typeof bridge.isReady !== 'function') {
       return { canUse: true, readyRaw: null, parsedReady: true };
     }
@@ -130,7 +140,9 @@
     if (appBtn) appBtn.disabled = isAndroidApp && !bridgeAvailable;
     if (browserBtn) browserBtn.hidden = isAndroidApp;
     if (isAndroidApp && !bridgeAvailable) {
-      showNotice('Bridge Android tidak tersedia. Buka receipt dari dalam APK HOPe POS.', 'warn');
+      showNotice(isSalesReport && hasAndroidBridge()
+        ? 'Perbarui APK HOPe POS untuk mencetak rekap harian. Rekap tetap dapat dibuka di POS Web.'
+        : 'Bridge Android tidak tersedia. Buka receipt dari dalam APK HOPe POS.', 'warn');
     }
     console.info('[HOPe POS] receipt bridge state', {
       isAndroidApp,
