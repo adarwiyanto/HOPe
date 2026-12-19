@@ -28,6 +28,9 @@ class WebAppBridge(
     }
 
     @JavascriptInterface
+    fun supportsSalesReport(): Boolean = isTrustedOrigin()
+
+    @JavascriptInterface
     fun openPrinterSettings() {
         try {
             val cachedUrl = getCurrentUrlSnapshot()

@@ -10,6 +10,8 @@ data class ReceiptItem(
     val subtotal: Long,
 )
 
+data class ReceiptSummaryLine(val label: String, val value: String, val emphasis: Boolean)
+
 data class ReceiptPayload(
     val receiptId: String,
     val tanggalJam: String,
@@ -26,11 +28,17 @@ data class ReceiptPayload(
     val kembalian: Long,
     val paperWidth: Int,
     val items: List<ReceiptItem>,
+    val documentType: String = "receipt",
+    val reportTitle: String = "",
+    val periodLabel: String = "",
+    val summaryLines: List<ReceiptSummaryLine> = emptyList(),
 ) {
     companion object {
         fun fromJson(raw: String): ReceiptPayload {
             if (raw.isBlank()) throw IllegalArgumentException("Payload kosong")
             val obj = JSONObject(raw)
+            val documentType = obj.optString("document_type", "receipt")
+            require(documentType == "receipt" || documentType == "sales_report") { "Tipe dokumen tidak valid" }
 
             val itemsArray = obj.optJSONArray("items") ?: JSONArray()
             val items = mutableListOf<ReceiptItem>()
@@ -43,7 +51,15 @@ data class ReceiptPayload(
                     subtotal = child.optLong("subtotal", 0L),
                 )
             }
-            if (items.isEmpty()) throw IllegalArgumentException("Item receipt kosong")
+            if (documentType == "receipt" && items.isEmpty()) throw IllegalArgumentException("Item receipt kosong")
+            val summary = obj.optJSONArray("summary_lines") ?: JSONArray()
+            val summaryLines = (0 until summary.length()).mapNotNull { index ->
+                val line = summary.optJSONObject(index) ?: return@mapNotNull null
+                ReceiptSummaryLine(line.optString("label"), line.optString("value"), line.optBoolean("emphasis"))
+            }
+            if (documentType == "sales_report" && summaryLines.isEmpty()) {
+                throw IllegalArgumentException("Ringkasan laporan kosong")
+            }
 
             val receiptId = obj.optString("receipt_id", "").trim()
             if (receiptId.isBlank()) throw IllegalArgumentException("receipt_id wajib diisi")
@@ -64,6 +80,10 @@ data class ReceiptPayload(
                 kembalian = obj.optLong("kembalian", 0L),
                 paperWidth = obj.optInt("paper_width", 58),
                 items = items,
+                documentType = documentType,
+                reportTitle = obj.optString("report_title", "REKAP PENJUALAN HARIAN"),
+                periodLabel = obj.optString("period_label"),
+                summaryLines = summaryLines,
             )
         }
     }

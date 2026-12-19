@@ -55,13 +55,18 @@ class MainActivity : AppCompatActivity() {
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingFileChooserParams: WebChromeClient.FileChooserParams? = null
     private var pendingCameraImageUri: Uri? = null
+    private var bluetoothPermissionRequestInProgress = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { result ->
+        bluetoothPermissionRequestInProgress = false
         val denied = result.filterValues { !it }.keys
         if (denied.isNotEmpty()) {
-            showToast("Izin Bluetooth dibutuhkan agar printer bisa dipakai.")
+            showToast("Izinkan Perangkat di sekitar melalui pengaturan aplikasi untuk mencetak.")
+        } else {
+            showToast("Izin Bluetooth diberikan. Tekan Cetak kembali.")
+            autoConnectDefaultPrinter()
         }
     }
 
@@ -388,8 +393,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val hasPermission = printerManager.hasRequiredBluetoothPermissionsForConnect()
-        val bluetoothEnabled = printerManager.isBluetoothEnabled()
-        Log.d(TAG, "Bridge printer precheck permission=$hasPermission bluetoothEnabled=$bluetoothEnabled")
+        Log.d(TAG, "Bridge printer precheck permission=$hasPermission")
 
         if (!hasPermission) {
             ensureBluetoothPermissions()
@@ -397,11 +401,11 @@ class MainActivity : AppCompatActivity() {
             return WebAppBridge.BridgeResult(
                 false,
                 missing?.first ?: "MISSING_PERMISSION",
-                missing?.second ?: "Izin Bluetooth belum lengkap",
+                "Izinkan Perangkat di sekitar, lalu tekan Cetak kembali.",
             )
         }
 
-        if (!bluetoothEnabled) {
+        if (!printerManager.isBluetoothEnabled()) {
             showToast("Bluetooth mati. Aktifkan Bluetooth terlebih dahulu.")
             openBluetoothSettingsSafely()
             return WebAppBridge.BridgeResult(false, "BLUETOOTH_OFF", "Bluetooth belum aktif")
@@ -485,15 +489,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensureBluetoothPermissions() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val required = listOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT,
-        )
-        val missing = required.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            permissionLauncher.launch(missing.toTypedArray())
+        // JavaScriptInterface runs off the UI thread; launch Android permission UI on main.
+        runOnUiThread {
+            val required = listOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            )
+            val missing = required.filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isNotEmpty() && !bluetoothPermissionRequestInProgress) {
+                bluetoothPermissionRequestInProgress = true
+                runCatching { permissionLauncher.launch(missing.toTypedArray()) }.onFailure {
+                    bluetoothPermissionRequestInProgress = false
+                    showToast("Buka pengaturan aplikasi untuk memberi izin Bluetooth.")
+                }
+            }
         }
     }
 
