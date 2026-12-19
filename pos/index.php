@@ -619,14 +619,15 @@ if (!empty($rewardCart)) {
             <div class="pos-user-name"><?php echo e($me['name'] ?? 'User'); ?></div>
             <div class="pos-user-role"><?php echo e(ucfirst($me['role'] ?? '')); ?></div>
           </div>
-          <div class="pos-user-chevron">▾</div>
+          <div class="pos-user-chevron">?</div>
         </button>
         <div class="pos-user-dropdown submenu" id="pos-user-menu">
           <a href="<?php echo e(base_url('profile.php')); ?>">Edit Profil</a>
           <a href="<?php echo e(base_url('password.php')); ?>">Ubah Password</a>
+          <a href="<?php echo e(base_url('pos/report.php')); ?>">Rekap Penjualan Harian</a>
         </div>
       </div>
-      <a class="btn pos-logout" href="<?php echo e(base_url('pos/logout.php')); ?>">Logout</a>
+      <a class="btn pos-logout" href="<?php echo e(base_url('pos/report.php?close=1')); ?>">Tutup Kasir</a>
     </div>
 
     <div class="pos-wrap">
@@ -649,7 +650,7 @@ if (!empty($rewardCart)) {
               <div class="pos-order-card">
                 <div class="pos-order-main">
                   <div class="pos-order-code"><?php echo e($order['order_code']); ?></div>
-                  <div class="pos-order-customer"><?php echo e($order['name']); ?> · <?php echo e($order['contact']); ?></div>
+                  <div class="pos-order-customer"><?php echo e($order['name']); ?> � <?php echo e($order['contact']); ?></div>
                   <div class="pos-order-time"><?php echo e($order['created_at']); ?></div>
                 </div>
                 <div class="pos-order-items">
@@ -781,7 +782,7 @@ if (!empty($rewardCart)) {
             <?php if (!empty($activeOrder)): ?>
               <div class="pos-order-banner">
                 Pesanan: <strong><?php echo e($activeOrder['order_code']); ?></strong><br>
-                <?php echo e($activeOrder['name']); ?> · <?php echo e($activeOrder['contact']); ?><br>
+                <?php echo e($activeOrder['name']); ?> � <?php echo e($activeOrder['contact']); ?><br>
                 <span class="pos-order-points">Sisa poin: <?php echo e((string)((int)($activeOrder['loyalty_points'] ?? 0))); ?> poin</span>
               </div>
               <?php if (!empty($availableRewards)): ?>
@@ -844,7 +845,7 @@ if (!empty($rewardCart)) {
                             <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
                             <input type="hidden" name="action" value="dec">
                             <input type="hidden" name="product_id" value="<?php echo e((string)$item['id']); ?>">
-                            <button class="btn pos-qty-btn" type="submit">−</button>
+                            <button class="btn pos-qty-btn" type="submit">-</button>
                           </form>
                           <div class="pos-qty-value"><?php echo e((string)$item['qty']); ?></div>
                           <form method="post">
