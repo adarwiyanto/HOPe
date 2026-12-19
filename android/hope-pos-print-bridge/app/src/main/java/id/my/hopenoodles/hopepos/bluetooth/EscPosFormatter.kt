@@ -10,6 +10,7 @@ object EscPosFormatter {
     private const val LINE_58 = 32
 
     fun formatReceipt(payload: ReceiptPayload, logo: Bitmap?): ByteArray {
+        if (payload.documentType == "sales_report") return formatSalesReport(payload, logo)
         val out = ByteArrayOutputStream()
         out.write(byteArrayOf(0x1B, 0x40))
         out.write(alignCenter())
@@ -57,6 +58,60 @@ object EscPosFormatter {
         out.write(newLine())
         out.write(newLine())
         return out.toByteArray()
+    }
+
+    private fun formatSalesReport(payload: ReceiptPayload, logo: Bitmap?): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf(0x1B, 0x40))
+        out.write(alignCenter())
+        if (logo != null) {
+            out.write(bitmapToEscPos(logo))
+            out.write(newLine())
+        }
+        out.write(bold(true))
+        writeCenteredLine(out, payload.storeName)
+        writeCenteredLine(out, payload.reportTitle)
+        out.write(bold(false))
+        writeCenteredLine(out, payload.storeSubtitle)
+        writeCenteredLine(out, payload.periodLabel)
+        divider(out)
+        out.write(alignLeft())
+        writeReportWrapped(out, "Dicetak: ${payload.tanggalJam}")
+        writeReportWrapped(out, "Oleh: ${payload.cashier}")
+        divider(out)
+        out.write(bold(true))
+        writeReportWrapped(out, "RINCIAN PRODUK TERJUAL")
+        out.write(bold(false))
+        if (payload.items.isEmpty()) writeReportWrapped(out, "Belum ada produk terjual.")
+        payload.items.forEach { item ->
+            writeReportWrapped(out, item.name)
+            out.write(text(twoColumn("${trimDouble(item.qty)} item", "Rp ${money(item.subtotal)}")))
+            out.write(newLine())
+        }
+        divider(out)
+        payload.summaryLines.forEach { line ->
+            out.write(bold(line.emphasis))
+            // Avoid truncating a label when the amount occupies most of a 58mm line.
+            if (line.label.length + line.value.length + 1 > LINE_58) {
+                writeReportWrapped(out, line.label)
+                out.write(text(twoColumn("", line.value)))
+            } else {
+                out.write(text(twoColumn(line.label, line.value)))
+            }
+            out.write(newLine())
+            out.write(bold(false))
+        }
+        divider(out)
+        writeCenteredLine(out, payload.footer)
+        repeat(3) { out.write(newLine()) }
+        return out.toByteArray()
+    }
+
+    private fun writeReportWrapped(out: ByteArrayOutputStream, value: String) {
+        value.chunked(LINE_58).forEach { line ->
+            out.write(text(line))
+            out.write(newLine())
+        }
     }
 
     fun formatTestPrint(nowText: String): ByteArray {
