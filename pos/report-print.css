@@ -1,0 +1,22 @@
+.report-page { max-width: 760px; margin: 0 auto; }
+.report-page h1 { margin: 0; font-size: 19px; }
+.report-page .receipt-toolbar { align-items: flex-start; flex-wrap: wrap; }
+.report-page .receipt-toolbar-actions { align-items: stretch; }
+.report-page .receipt-toolbar-actions form, .report-page .receipt-toolbar-actions form button { width: 100%; }
+.report-date { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.report-date input { padding: 6px; border: 1px solid #b8c0cc; border-radius: 6px; }
+.report-receipt { align-self: center; }
+.report-receipt h2, .report-receipt h3 { font-size: 11px; margin: 8px 0; }
+.report-receipt h2 { text-align: center; }
+.report-receipt .receipt-item-name { overflow-wrap: anywhere; }
+.report-receipt .receipt-line span:last-child { text-align: right; white-space: nowrap; }
+.report-emphasis { border-top: 1px dashed #111; padding-top: 5px; }
+.report-close { background: #166534; border-color: #166534; }
+@media (max-width: 480px) {
+  .report-page .receipt-toolbar-actions { width: 100%; }
+}
+@media print {
+  .report-page { margin: 0; }
+  .report-receipt { align-self: flex-start; }
+  .report-receipt .receipt-item, .report-receipt .receipt-line { break-inside: avoid; }
+}
