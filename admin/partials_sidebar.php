@@ -123,6 +123,7 @@ $isOwner = current_user_is_owner();
         </button>
         <div class="submenu" id="m-admin">
           <?php if ($can('admin.users')): ?><a href="<?php echo e(base_url('admin/users.php')); ?>">User</a><?php endif; ?>
+          <?php if ($isOwner): ?><a href="<?php echo e(base_url('admin/pos_android.php')); ?>">Perangkat POS Android</a><?php endif; ?>
           <?php if ($isOwner): ?><a href="<?php echo e(base_url('admin/roles.php')); ?>">Role Management</a><?php endif; ?>
           <?php if ($isOwner): ?><a href="<?php echo e(base_url('admin/permissions.php')); ?>">Permission Management</a><?php endif; ?>
           <a href="<?php echo e(base_url('admin/store.php')); ?>">Profil Toko</a>

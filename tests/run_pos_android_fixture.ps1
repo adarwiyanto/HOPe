@@ -21,6 +21,10 @@ if ($dumpText -match '(?im)^\s*(USE\s+|CREATE\s+DATABASE|DROP\s+|INSERT\s+INTO|R
 foreach ($folder in 'core','config','api','lib','pos','assets') {
     Copy-Item -LiteralPath (Join-Path $repo $folder) -Destination $site -Recurse
 }
+New-Item -ItemType Directory -Path (Join-Path $site 'admin') | Out-Null
+foreach ($file in 'pos_android.php','partials_sidebar.php') {
+    Copy-Item -LiteralPath (Join-Path $repo "admin/$file") -Destination (Join-Path $site 'admin')
+}
 Copy-Item -LiteralPath (Join-Path $repo 'download.php') -Destination $site
 Copy-Item -LiteralPath (Join-Path $repo 'db/updates_pos_android_offline.sql') -Destination $fixture
 
