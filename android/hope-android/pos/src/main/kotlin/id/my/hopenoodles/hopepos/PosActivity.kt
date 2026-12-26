@@ -105,6 +105,7 @@ class PosActivity : ComponentActivity() {
         var committing by remember { mutableStateOf(false) }
         var alert by remember { mutableStateOf<String?>(null) }
         var login by remember { mutableStateOf(false) }
+        var signOut by remember { mutableStateOf(false) }
         var clear by remember { mutableStateOf(false) }
         var quote by remember { mutableStateOf<PaymentQuote?>(null) }
         var saved by remember { mutableStateOf<LocalSale?>(null) }
@@ -172,6 +173,7 @@ class PosActivity : ComponentActivity() {
                                 }
                                 Page.SETTINGS -> PrinterSettings(printer, Modifier.weight(1f),
                                     renew = { login = true }, sync = { PosSyncWorker.sync(this@PosActivity) },
+                                    signOut = { signOut = true },
                                     action = ::run)
                             }
                             if (!tablet) {
@@ -189,6 +191,21 @@ class PosActivity : ComponentActivity() {
             }
         }
 
+        if (signOut) {
+            AlertDialog(onDismissRequest = { signOut = false }, title = { Text("Keluar dari akun HOPe?") },
+                text = { Text("Riwayat dan antrean transaksi tetap tersimpan. Masuk kembali dengan akun yang sama untuk mengirim antreannya.") },
+                confirmButton = { TextButton(onClick = {
+                    signOut = false
+                    run {
+                        PosApi(grant).signOut(repository)
+                        page = Page.SALE
+                        search = ""
+                        category = ""
+                        method = "cash"
+                    }
+                }) { Text("Keluar Akun") } },
+                dismissButton = { TextButton(onClick = { signOut = false }) { Text("Batal") } })
+        }
         if (login) {
             LoginDialog({ login = false }) { username, password ->
                 PosApi(grant).login(username, password, repository)
@@ -260,29 +277,60 @@ private fun yellowButtons() = ButtonDefaults.buttonColors(containerColor = Yello
 
 @SuppressLint("MissingPermission")
 @Composable
-private fun PrinterSettings(printer: PosPrinter, modifier: Modifier, renew: () -> Unit, sync: () -> Unit,
+private fun PrinterSettings(printer: PosPrinter, modifier: Modifier, renew: () -> Unit, sync: () -> Unit, signOut: () -> Unit,
                             action: (suspend () -> Unit) -> Unit) {
     var refresh by remember { mutableIntStateOf(0) }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh++ }
+    var busy by remember { mutableStateOf(false) }
+    var printerStatus by remember { mutableStateOf<String?>(null) }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { refresh++ }
     val allowed = remember(refresh) { printer.hasPermissions() }
-    val paired = remember(refresh) { if (allowed) printer.paired() else emptyList() }
+    val bluetoothOn = remember(refresh) { allowed && printer.bluetoothEnabled() }
+    val paired = remember(refresh) { if (bluetoothOn) printer.paired() else emptyList() }
     val address = remember(refresh) { printer.address() }
     val selectedCut = remember(refresh) { printer.cut() }
     Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Printer Bluetooth", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         if (!allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Button(onClick = { request.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)) }) {
+            Button(onClick = { request.launch(Manifest.permission.BLUETOOTH_CONNECT) }) {
                 Text("Berikan Izin Bluetooth")
             }
         }
-        if (allowed && paired.isEmpty()) Text("Pasangkan printer di pengaturan Android melalui administrator.")
+        if (allowed && !bluetoothOn) Text("Aktifkan Bluetooth di Pengaturan Android.")
+        if (bluetoothOn && paired.isEmpty()) Text("Pasangkan printer di Pengaturan Bluetooth Android.")
+        TextButton(enabled = !busy, onClick = { refresh++; printerStatus = null }) { Text("Perbarui Daftar Printer") }
         paired.forEach { device ->
-            OutlinedButton(onClick = { action { printer.select(device.address); refresh++ } }) {
+            OutlinedButton(enabled = !busy, onClick = {
+                busy = true
+                printerStatus = null
+                action {
+                    try {
+                        printer.select(device.address)
+                        refresh++
+                        printerStatus = "Printer tersambung. Gunakan Tes Cetak untuk memeriksa hasil."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) {
                 Text("${device.name ?: device.address}${if (address == device.address) " ✓" else ""}")
             }
         }
+        if (busy) Text("Menghubungkan ke printer…")
+        printerStatus?.let { Text(it) }
         if (address != null) {
+            OutlinedButton(enabled = bluetoothOn && !busy, onClick = {
+                busy = true
+                printerStatus = null
+                action {
+                    try {
+                        printer.testPrint()
+                        printerStatus = "Tes dikirim. Periksa hasil cetak."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }) { Text("Tes Cetak") }
             Text("Pemotong kertas")
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("NONE" to "Nonaktif", "FULL" to "Penuh", "PARTIAL" to "Sebagian").forEach { (cut, label) ->
@@ -292,6 +340,7 @@ private fun PrinterSettings(printer: PosPrinter, modifier: Modifier, renew: () -
         }
         TextButton(onClick = renew) { Text("Sambungkan Ulang Akun HOPe") }
         TextButton(onClick = sync) { Text("Sinkronkan Sekarang") }
+        OutlinedButton(onClick = signOut) { Text("Keluar Akun") }
     }
 }
 
