@@ -111,8 +111,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     if ($id) {
-      $stmt = db()->prepare("UPDATE products SET name=?, category=?, is_best_seller=?, price=?, image_path=?, product_type=?, track_stock=?, allow_direct_purchase=?, allow_bom=?, show_on_pos=?, show_on_landing=?, base_unit=?, purchase_unit=?, purchase_to_base_factor=?, sale_unit=?, sale_to_base_factor=? WHERE id=?");
-      $stmt->execute([$name, $category, $isBestSeller, $price, $imagePath, $productType, $trackStock, $allowDirectPurchase, $allowBom, $showOnPos, $showOnLanding, $baseUnit, $purchaseUnit, $purchaseToBaseFactor, $saleUnit, $saleToBaseFactor, $id]);
+      $stmt = db()->prepare("UPDATE products SET name=?, category=?, is_best_seller=?, price=?, image_path=?, product_type=?, track_stock=?, allow_direct_purchase=?, allow_bom=?, show_on_pos=?, show_on_landing=?, base_unit=?, purchase_unit=?, purchase_to_base_factor=?, sale_unit=?, sale_to_base_factor=?,
+        pos_deactivated_at=IF(?=1 OR ?=1,NULL,pos_deactivated_at) WHERE id=?");
+      $stmt->execute([$name, $category, $isBestSeller, $price, $imagePath, $productType, $trackStock, $allowDirectPurchase, $allowBom, $showOnPos, $showOnLanding, $baseUnit, $purchaseUnit, $purchaseToBaseFactor, $saleUnit, $saleToBaseFactor, $showOnPos, $showOnLanding, $id]);
     } else {
       $stmt = db()->prepare("INSERT INTO products (name, category, is_best_seller, price, image_path, product_type, track_stock, allow_direct_purchase, allow_bom, show_on_pos, show_on_landing, base_unit, purchase_unit, purchase_to_base_factor, sale_unit, sale_to_base_factor) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
       $stmt->execute([$name, $category, $isBestSeller, $price, $imagePath, $productType, $trackStock, $allowDirectPurchase, $allowBom, $showOnPos, $showOnLanding, $baseUnit, $purchaseUnit, $purchaseToBaseFactor, $saleUnit, $saleToBaseFactor]);

@@ -6,7 +6,6 @@ require_once __DIR__ . '/../core/auth.php';
 require_once __DIR__ . '/../core/permissions.php';
 require_once __DIR__ . '/../core/csrf.php';
 require_once __DIR__ . '/../core/inventory.php';
-require_once __DIR__ . '/../lib/upload_secure.php';
 
 start_secure_session();
 require_admin();
@@ -19,21 +18,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
   csrf_check();
   $id = (int)($_POST['id'] ?? 0);
 
-  $stmt = db()->prepare("SELECT image_path FROM products WHERE id=?");
+  $stmt = db()->prepare("UPDATE products SET show_on_pos=0, show_on_landing=0, pos_deactivated_at=NOW() WHERE id=?");
   $stmt->execute([$id]);
-  $p = $stmt->fetch();
-
-  $stmt = db()->prepare("DELETE FROM products WHERE id=?");
-  $stmt->execute([$id]);
-
-  if ($p && !empty($p['image_path'])) {
-    if (upload_is_legacy_path($p['image_path'])) {
-      $full = __DIR__ . '/../' . $p['image_path'];
-      if (file_exists($full)) @unlink($full);
-    } else {
-      upload_secure_delete($p['image_path'], 'image');
-    }
-  }
 
   redirect(base_url('admin/products.php'));
 }
@@ -90,11 +76,11 @@ $customCss = setting('custom_css', '');
                 <td><?php echo !empty($p['is_best_seller']) ? '⭐' : '-'; ?></td>
                 <td style="display:flex;gap:8px;align-items:center">
                   <a class="btn" href="<?php echo e(base_url('admin/product_form.php?id=' . (int)$p['id'])); ?>">Edit</a>
-                  <form method="post" data-confirm="Hapus produk ini?">
+                  <form method="post" data-confirm="Nonaktifkan produk ini di POS dan etalase?">
                     <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
                     <input type="hidden" name="action" value="delete">
                     <input type="hidden" name="id" value="<?php echo e((string)$p['id']); ?>">
-                    <button class="btn danger" type="submit">Hapus</button>
+                    <button class="btn danger" type="submit">Nonaktifkan</button>
                   </form>
                 </td>
               </tr>

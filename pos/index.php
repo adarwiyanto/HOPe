@@ -6,6 +6,7 @@ require_once __DIR__ . '/../core/auth.php';
 require_once __DIR__ . '/../core/permissions.php';
 require_once __DIR__ . '/../core/csrf.php';
 require_once __DIR__ . '/../core/inventory.php';
+require_once __DIR__ . '/../core/pos_checkout.php';
 require_once __DIR__ . '/../lib/upload_secure.php';
 
 start_secure_session();
@@ -65,7 +66,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       unset($_SESSION['pos_receipt']);
       if (!empty($_SESSION['pos_order_id'])) {
         $orderId = (int)$_SESSION['pos_order_id'];
-        $stmt = db()->prepare("UPDATE orders SET status='pending' WHERE id=?");
+        $stmt = db()->prepare("UPDATE orders SET status='pending' WHERE id=? AND status='processing'");
         $stmt->execute([$orderId]);
         unset($_SESSION['pos_order_id']);
       }
@@ -144,8 +145,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       foreach (array_keys($bypassItems) as $bypassPid) {
         if (empty($cart[(int)$bypassPid])) unset($bypassItems[(int)$bypassPid]);
       }
-      $stmt = $db->prepare("UPDATE orders SET status='processing' WHERE id=?");
+      $stmt = $db->prepare("UPDATE orders SET status='processing' WHERE id=? AND status='pending'");
       $stmt->execute([$orderId]);
+      if ($stmt->rowCount() !== 1) { $cart = []; throw new Exception('Pesanan sudah diambil kasir lain.'); }
       $_SESSION['pos_order_id'] = $orderId;
       $rewardCart = [];
       $_SESSION['pos_notice'] = 'Pesanan ' . $order['order_code'] . ' dimuat ke keranjang.';
@@ -167,7 +169,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         SELECT lr.id, lr.product_id, lr.points_required, p.name
         FROM loyalty_rewards lr
         JOIN products p ON p.id = lr.product_id
-        WHERE lr.id = ?
+        WHERE lr.id = ? AND p.pos_deactivated_at IS NULL
         LIMIT 1
       ");
       $stmt->execute([$rewardId]);
@@ -177,42 +179,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       }
       $currentPoints = (int)($order['loyalty_points'] ?? 0);
       $pointsRequired = (int)$reward['points_required'];
-      if ($currentPoints < $pointsRequired) {
+      $reserved = 0;
+      if ($rewardCart) {
+        foreach ($db->query("SELECT id, points_required FROM loyalty_rewards")->fetchAll() as $option) {
+          $reserved += (int)$option['points_required'] * (int)($rewardCart[$option['id']] ?? 0);
+        }
+      }
+      if ($currentPoints - $reserved < $pointsRequired) {
         throw new Exception('Poin tidak mencukupi untuk klaim reward.');
       }
-      $stmt = $db->prepare("UPDATE customers SET loyalty_points = loyalty_points - ? WHERE id = ?");
-      $stmt->execute([$pointsRequired, (int)$order['customer_id']]);
       $rewardCart[$rewardId] = ($rewardCart[$rewardId] ?? 0) + 1;
       $_SESSION['pos_notice'] = 'Reward ditambahkan ke keranjang sebagai gratis.';
     } elseif ($action === 'remove_reward') {
       if (empty($rewardCart[$rewardId])) {
         throw new Exception('Reward tidak ada di keranjang.');
       }
-      $db = db();
-      $stmt = $db->prepare("
-        SELECT o.id, c.id AS customer_id
-        FROM orders o
-        JOIN customers c ON c.id = o.customer_id
-        WHERE o.id = ?
-        LIMIT 1
-      ");
-      $stmt->execute([(int)$activeOrderId]);
-      $order = $stmt->fetch();
-      if (!$order) {
-        throw new Exception('Pesanan tidak ditemukan.');
-      }
-      $stmt = $db->prepare("SELECT points_required FROM loyalty_rewards WHERE id = ? LIMIT 1");
-      $stmt->execute([$rewardId]);
-      $reward = $stmt->fetch();
-      if (!$reward) {
-        throw new Exception('Reward tidak tersedia.');
-      }
-      $qty = (int)$rewardCart[$rewardId];
       unset($rewardCart[$rewardId]);
-      $refundPoints = (int)$reward['points_required'] * $qty;
-      $stmt = $db->prepare("UPDATE customers SET loyalty_points = loyalty_points + ? WHERE id = ?");
-      $stmt->execute([$refundPoints, (int)$order['customer_id']]);
-      $_SESSION['pos_notice'] = 'Reward dihapus dari keranjang dan poin dikembalikan.';
+      $_SESSION['pos_notice'] = 'Reward dihapus dari keranjang.';
     } elseif ($action === 'checkout') {
       if (empty($cart) && empty($rewardCart)) throw new Exception('Keranjang masih kosong.');
       $paymentMethod = $_POST['payment_method'] ?? '';
@@ -231,210 +214,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $paymentProofPath = $upload['name'];
       }
       $db = db();
+      $db->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
       $db->beginTransaction();
-      $branchId = active_branch_id();
-      $transactionCode = 'TRX-' . date('YmdHis') . '-' . strtoupper(bin2hex(random_bytes(2)));
-      $stmt = $db->prepare("INSERT INTO sales (transaction_code, product_id, qty, price_each, total, payment_method, payment_proof_path, created_by) VALUES (?,?,?,?,?,?,?,?)");
-      $receiptItems = [];
-      $receiptTotal = 0.0;
-      $autoProductionIds = [];
-
-      foreach ($cart as $pid => $qty) {
-        if (empty($productsById[$pid])) continue;
-        $product = $productsById[$pid];
-        $qty = (float)$qty;
-        if ($qty <= 0) continue;
-        $isBypass = $isOwner && !empty($bypassItems[(int)$pid]);
-        if ($isBypass) {
-          continue;
-        }
-        if ((string)($product['product_type'] ?? 'finished_good') !== 'finished_good' || (int)($product['track_stock'] ?? 1) !== 1) {
-          continue;
-        }
-
-        $stmtLock = $db->prepare("SELECT id FROM products WHERE id=? FOR UPDATE");
-        $stmtLock->execute([(int)$pid]);
-        $currentFgStock = branch_stock($branchId, (int)$pid);
-        if ($currentFgStock >= $qty) {
-          continue;
-        }
-        $shortage = $qty - $currentFgStock;
-        if (setting('pos_autoproduction_enabled', '1') !== '1') {
-          throw new Exception('Stok barang jadi tidak cukup dan auto-production POS nonaktif.');
-        }
-        $bom = get_active_bom_for_product((int)$pid, $branchId);
-        if (!$bom) {
-          throw new Exception('Stok barang jadi tidak cukup dan BOM aktif tidak ditemukan.');
-        }
-        $requirements = explode_bom_requirements((int)$bom['id'], $shortage);
-        foreach ($requirements as $req) {
-          $stmtLock->execute([(int)$req['material_product_id']]);
-          $materialStock = branch_stock($branchId, (int)$req['material_product_id']);
-          if ($materialStock < (float)$req['required_qty']) {
-            throw new Exception('Stok barang jadi kurang dan bahan baku auto-production tidak mencukupi.');
-          }
-        }
-        $productionId = create_production_with_items($db, [
-          'production_no' => 'APR-' . date('YmdHis') . '-' . strtoupper(bin2hex(random_bytes(2))),
-          'branch_id' => $branchId,
-          'bom_id' => (int)$bom['id'],
-          'finished_product_id' => (int)$pid,
-          'production_date' => date('Y-m-d'),
-          'qty_to_produce' => $shortage,
-          'status' => 'draft',
-          'mode_source' => 'pos_auto',
-          'notes' => 'Auto production from POS checkout',
-          'created_by' => (int)($me['id'] ?? 0),
-        ], $requirements);
-        post_production($productionId, (int)($me['id'] ?? 0), 'pos_sale_autoproduction_consume', 'pos_sale_autoproduction_output');
-        $autoProductionIds[] = $productionId;
-      }
-
-      foreach ($cart as $pid => $qty) {
-        if (empty($productsById[$pid])) {
-          throw new Exception('Produk tidak ditemukan saat checkout.');
-        }
-        $isBypass = $isOwner && !empty($bypassItems[(int)$pid]);
-        $qty = (int)$qty;
-        if ($qty <= 0) {
-          throw new Exception('Jumlah produk tidak valid.');
-        }
-        $price = (float)$productsById[$pid]['price'];
-        $total = $price * $qty;
-        $stmt->execute([$transactionCode, (int)$pid, $qty, $price, $total, $paymentMethod, $paymentProofPath, (int)($me['id'] ?? 0)]);
-        $stmtUpdateBranch = $db->prepare("UPDATE sales SET branch_id=? WHERE id=?");
-        $saleId = (int)$db->lastInsertId();
-        $stmtUpdateBranch->execute([$branchId, $saleId]);
-
-        if ((string)($productsById[$pid]['product_type'] ?? 'finished_good') !== 'service' && (int)($productsById[$pid]['track_stock'] ?? 1) === 1) {
-          $stockNow = branch_stock($branchId, (int)$pid);
-          if (!$isBypass && $stockNow < $qty && setting('pos_autoproduction_allow_negative', '0') !== '1') {
-            throw new Exception('Stok tidak cukup untuk menyelesaikan penjualan POS.');
-          }
-          add_stock_ledger([
-            'branch_id' => $branchId,
-            'product_id' => (int)$pid,
-            'trans_type' => 'pos_sale',
-            'ref_table' => 'sales',
-            'ref_id' => $saleId,
-            'qty_in' => 0,
-            'qty_out' => $qty,
-            'unit_cost' => null,
-            'note' => 'Penjualan POS',
-            'created_by' => (int)($me['id'] ?? 0),
-          ]);
-        }
-        $receiptItems[] = [
-          'name' => $productsById[$pid]['name'],
-          'qty' => $qty,
-          'price' => $price,
-          'subtotal' => $total,
-          'is_reward' => false,
-        ];
-        $receiptTotal += $total;
-      }
-      $pointsRedeemedTotal = 0;
-      if (!empty($rewardCart)) {
-        $rewardIds = array_map('intval', array_keys($rewardCart));
-        $placeholders = implode(',', array_fill(0, count($rewardIds), '?'));
-        $stmtReward = $db->prepare("
-          SELECT lr.id, lr.product_id, lr.points_required, p.name
-          FROM loyalty_rewards lr
-          JOIN products p ON p.id = lr.product_id
-          WHERE lr.id IN ($placeholders)
-        ");
-        $stmtReward->execute($rewardIds);
-        $rewardRows = [];
-        foreach ($stmtReward->fetchAll() as $reward) {
-          $rewardRows[(int)$reward['id']] = $reward;
-        }
-        foreach ($rewardCart as $rid => $qty) {
-          $reward = $rewardRows[(int)$rid] ?? null;
-          if (!$reward) {
-            throw new Exception('Reward tidak ditemukan saat checkout.');
-          }
-          $pid = (int)$reward['product_id'];
-          $qty = (int)$qty;
-          if ($qty <= 0) {
-            continue;
-          }
-          $pointsRedeemedTotal += ((int)($reward['points_required'] ?? 0)) * $qty;
-          $stmt->execute([$transactionCode, $pid, $qty, 0, 0, $paymentMethod, $paymentProofPath, (int)($me['id'] ?? 0)]);
-          $saleId = (int)$db->lastInsertId();
-            $stmtUpdateBranch = $db->prepare("UPDATE sales SET branch_id=? WHERE id=?");
-          $stmtUpdateBranch->execute([$branchId, $saleId]);
-          add_stock_ledger([
-            'branch_id' => $branchId,
-            'product_id' => $pid,
-            'trans_type' => 'pos_sale',
-            'ref_table' => 'sales',
-            'ref_id' => $saleId,
-            'qty_in' => 0,
-            'qty_out' => $qty,
-            'unit_cost' => null,
-            'note' => 'Penjualan POS reward',
-            'created_by' => (int)($me['id'] ?? 0),
-          ]);
-          $receiptItems[] = [
-            'name' => $reward['name'],
-            'qty' => $qty,
-            'price' => 0,
-            'subtotal' => 0,
-            'is_reward' => true,
-          ];
-        }
-      }
-      if (!empty($autoProductionIds)) {
-        $stmtLink = $db->prepare("INSERT INTO sales_production_links (transaction_code, production_id, branch_id) VALUES (?,?,?)");
-        foreach ($autoProductionIds as $productionId) {
-          $stmtLink->execute([$transactionCode, (int)$productionId, $branchId]);
-        }
-      }
-      $orderId = !empty($_SESSION['pos_order_id']) ? (int)$_SESSION['pos_order_id'] : 0;
+      $orderId = (int)($_SESSION['pos_order_id'] ?? 0);
+      $checkout = pos_post_checkout(
+        $db,
+        active_branch_id(),
+        (int)($me['id'] ?? 0),
+        $isOwner,
+        $productsById,
+        $cart,
+        $rewardCart,
+        $bypassItems,
+        $orderId,
+        $paymentMethod,
+        $paymentProofPath
+      );
+      $transactionCode = $checkout['transaction_code'];
+      $receiptItems = $checkout['items'];
+      $receiptTotal = $checkout['total'];
+      $saleId = $checkout['sale_id'];
+      $db->commit();
+      $paymentProofPath = null;
       if ($orderId > 0) {
-        $stmt = $db->prepare("UPDATE orders SET status='completed', completed_at=NOW() WHERE id=?");
-        $stmt->execute([$orderId]);
-        $stmt = $db->prepare("
-          SELECT c.id, c.name AS customer_name, c.loyalty_remainder
-          FROM orders o
-          JOIN customers c ON c.id = o.customer_id
-          WHERE o.id = ?
-          LIMIT 1
-          FOR UPDATE
-        ");
-        $stmt->execute([$orderId]);
-        $customer = $stmt->fetch();
-        if ($customer) {
-          $customerId = (int)$customer['id'];
-          $pointValue = (int)setting('loyalty_point_value', '0');
-          $pointsEarned = 0;
-          $customerRemainder = (int)($customer['loyalty_remainder'] ?? 0);
-          $newRemainder = $customerRemainder;
-          if ($pointValue > 0) {
-            $remainderMode = (string)setting('loyalty_remainder_mode', 'discard');
-            $carryRemainder = $remainderMode === 'carry';
-            $totalForPoints = (int)round($receiptTotal) + ($carryRemainder ? $customerRemainder : 0);
-            $pointsEarned = intdiv($totalForPoints, $pointValue);
-            $newRemainder = $carryRemainder ? ($totalForPoints % $pointValue) : 0;
-            $stmt = $db->prepare("
-              UPDATE customers
-              SET loyalty_points = loyalty_points + ?, loyalty_remainder = ?
-              WHERE id = ?
-            ");
-            $stmt->execute([$pointsEarned, $newRemainder, $customerId]);
-          }
-          $stmt = $db->prepare("
-            UPDATE sales
-            SET order_id=?, customer_id=?, customer_name=?, loyalty_points_earned=?, loyalty_points_redeemed=?,
-                loyalty_remainder_before=?, loyalty_remainder_after=?
-            WHERE transaction_code=?
-          ");
-          $customerName = trim((string)($customer['customer_name'] ?? ''));
-          $stmt->execute([$orderId, $customerId, $customerName, $pointsEarned, $pointsRedeemedTotal, $customerRemainder, $newRemainder, $transactionCode]);
-        }
         unset($_SESSION['pos_order_id']);
       }
-      $db->commit();
       $_SESSION['pos_receipt'] = [
         'id' => $transactionCode,
         'time' => date('d/m/Y H:i'),
@@ -473,6 +277,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($db) && $db->inTransaction()) {
       $db->rollBack();
     }
+    if (!empty($paymentProofPath)) upload_secure_delete($paymentProofPath);
     $_SESSION['pos_err'] = $e->getMessage();
   }
 
@@ -507,6 +312,7 @@ $rewardOptions = db()->query("
   SELECT lr.id, lr.product_id, lr.points_required, p.name
   FROM loyalty_rewards lr
   JOIN products p ON p.id = lr.product_id
+  WHERE p.pos_deactivated_at IS NULL
   ORDER BY lr.points_required ASC
 ")->fetchAll();
 $rewardOptionsById = [];

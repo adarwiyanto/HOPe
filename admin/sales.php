@@ -118,8 +118,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       }
       $reason = trim($_POST['return_reason'] ?? '');
       if ($reason === '') throw new Exception('Alasan retur wajib diisi.');
-      $stmt = db()->prepare("UPDATE sales SET return_reason=?, returned_at=NOW() WHERE transaction_code=?");
-      $stmt->execute([$reason, $transactionCode]);
+      mark_sale_returned(db(), $transactionCode, $reason);
       redirect(base_url('admin/sales.php'));
     }
 
