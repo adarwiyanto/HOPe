@@ -10,6 +10,7 @@ date_default_timezone_set('Asia/Jakarta');
 start_secure_session();
 require_login();
 require_menu_access('dashboard');
+db()->exec("SET time_zone='+07:00'");
 
 $appName = app_config()['app']['name'];
 $storeName = setting('store_name', $appName);

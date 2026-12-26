@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/functions.php';
-require_once __DIR__ . '/inventory.php';
+require_once __DIR__ . '/pos_checkout.php';
 
 function ensure_sales_revision_schema(): void {
   static $ensured = false;
@@ -134,15 +134,23 @@ function sale_revision_history(string $baseSaleCode): array {
 function rollback_sale_stock(string $transactionCode, int $userId, string $reason = ''): void {
   $items = fetch_sale_version_items($transactionCode, true);
   if (!$items) throw new Exception('Transaksi lama tidak ditemukan.');
+  $ledger = db()->prepare("SELECT SUM(qty_out) FROM stock_ledger
+    WHERE ref_table='sales' AND ref_id=? AND trans_type IN ('pos_sale','sale_revision_apply')");
   foreach ($items as $it) {
-    if ((string)($it['product_type'] ?? 'finished_good') === 'service' || (int)($it['track_stock'] ?? 1) !== 1) continue;
+    $ledger->execute([$it['id']]);
+    $quantity = $ledger->fetchColumn();
+    if ($quantity === null) {
+      if ((int)$it['revision_no'] === 0 && preg_match('/^(POS|TRX)-/', $transactionCode)) continue;
+      if ($it['product_type'] === 'service' || (int)$it['track_stock'] !== 1) continue;
+      $quantity = $it['qty'];
+    }
     add_stock_ledger([
       'branch_id' => (int)($it['branch_id'] ?? active_branch_id()),
       'product_id' => (int)$it['product_id'],
       'trans_type' => 'sale_revision_rollback',
       'ref_table' => 'sales',
       'ref_id' => (int)$it['id'],
-      'qty_in' => (float)$it['qty'],
+      'qty_in' => (float)$quantity,
       'qty_out' => 0,
       'unit_cost' => null,
       'note' => 'Rollback revisi ' . $transactionCode . ($reason !== '' ? ' - ' . $reason : ''),
@@ -151,65 +159,60 @@ function rollback_sale_stock(string $transactionCode, int $userId, string $reaso
   }
 }
 
-function apply_sale_stock_items(array $lineItems, int $branchId, int $userId, string $refCode): void {
-  foreach ($lineItems as $it) {
-    $pid = (int)$it['product_id'];
-    $qty = (float)$it['qty'];
-    if ($pid <= 0 || $qty <= 0) continue;
-    $stmt = db()->prepare("SELECT product_type, track_stock FROM products WHERE id=? LIMIT 1");
-    $stmt->execute([$pid]);
-    $p = $stmt->fetch();
-    if (!$p) throw new Exception('Produk tidak ditemukan saat apply stok.');
-    if ((string)($p['product_type'] ?? 'finished_good') === 'service' || (int)($p['track_stock'] ?? 1) !== 1) continue;
-    $stockNow = branch_stock($branchId, $pid);
-    if ($stockNow < $qty) {
-      throw new Exception('Stok tidak cukup untuk produk ID ' . $pid . ' saat revisi.');
+function sale_revision_stock_quantities(PDO $db, array $items, int $branchId): array {
+  $quantities = [];
+  foreach ($items as $item) {
+    $pid = (int)$item['product_id'];
+    $quantities[$pid] = ($quantities[$pid] ?? 0) + (int)$item['qty'];
+  }
+  ksort($quantities, SORT_NUMERIC);
+  $query = $db->prepare("SELECT product_type, track_stock, sale_to_base_factor FROM products WHERE id=? FOR UPDATE");
+  $factors = [];
+  foreach ($quantities as $pid => $qty) {
+    $query->execute([$pid]);
+    $product = $query->fetch();
+    if (!$product) throw new RuntimeException('Produk tidak ditemukan saat revisi.');
+    if ($product['product_type'] === 'service' || (int)$product['track_stock'] !== 1) continue;
+    $factor = (float)$product['sale_to_base_factor'];
+    if (branch_stock($branchId, $pid) < round($qty * $factor, 4)) {
+      throw new RuntimeException('Stok tidak cukup untuk produk ID ' . $pid . ' saat revisi.');
     }
+    $factors[$pid] = $factor;
   }
+  return $factors;
+}
 
-  foreach ($lineItems as $it) {
-    $pid = (int)$it['product_id'];
-    $qty = (float)$it['qty'];
-    if ($pid <= 0 || $qty <= 0) continue;
-    $stmt = db()->prepare("SELECT product_type, track_stock FROM products WHERE id=? LIMIT 1");
-    $stmt->execute([$pid]);
-    $p = $stmt->fetch();
-    if (!$p) continue;
-    if ((string)($p['product_type'] ?? 'finished_good') === 'service' || (int)($p['track_stock'] ?? 1) !== 1) continue;
-    add_stock_ledger([
-      'branch_id' => $branchId,
-      'product_id' => $pid,
-      'trans_type' => 'sale_revision_apply',
-      'ref_table' => 'sales',
-      'ref_id' => 0,
-      'qty_in' => 0,
-      'qty_out' => $qty,
-      'unit_cost' => null,
-      'note' => 'Apply revisi ' . $refCode,
-      'created_by' => $userId,
-    ]);
-  }
+function mark_sale_returned(PDO $db, string $code, string $reason): void {
+  $stmt = $db->prepare("UPDATE sales SET return_reason=?, returned_at=NOW()
+    WHERE transaction_code=? AND is_active_revision=1 AND returned_at IS NULL");
+  $stmt->execute([$reason, $code]);
+  if ($stmt->rowCount() === 0) throw new RuntimeException('Transaksi aktif sudah diretur atau tidak ditemukan.');
 }
 
 function revise_sale_transaction(string $sourceTransactionCode, array $payload, array $actor): string {
-  ensure_sales_revision_schema();
   $db = db();
-  $db->beginTransaction();
+  $ownsTransaction = !$db->inTransaction();
+  if ($ownsTransaction) {
+    ensure_sales_revision_schema();
+    $db->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
+    $db->beginTransaction();
+  }
   try {
     $oldItems = fetch_sale_version_items($sourceTransactionCode, true);
     if (!$oldItems) throw new Exception('Transaksi tidak ditemukan.');
     $oldHeader = sale_version_header($oldItems);
-    if ((int)$oldHeader['is_active_revision'] !== 1) {
+    if ((int)$oldHeader['is_active_revision'] !== 1 || !empty($oldItems[0]['returned_at'])) {
       throw new Exception('Hanya versi aktif yang bisa direvisi.');
     }
 
-    $baseCode = (string)$oldHeader['base_sale_code'];
+    $baseCode = $oldHeader['base_sale_code'] ?: $sourceTransactionCode;
     $stmtRev = $db->prepare("SELECT MAX(revision_no) AS max_rev FROM sales WHERE base_sale_code=? FOR UPDATE");
     $stmtRev->execute([$baseCode]);
     $maxRev = (int)($stmtRev->fetch()['max_rev'] ?? 0);
     $newRevNo = $maxRev + 1;
     $newSuffix = sale_revision_suffix($newRevNo);
     $newCode = $baseCode . $newSuffix;
+    if (strlen($newCode) > 40) throw new RuntimeException('Kode revisi melampaui batas.');
 
     $reasonCategory = trim((string)($payload['reason_category'] ?? ''));
     $reasonText = trim((string)($payload['reason_text'] ?? ''));
@@ -230,25 +233,28 @@ function revise_sale_transaction(string $sourceTransactionCode, array $payload, 
     $paymentMethod = trim((string)($payload['payment_method'] ?? $oldHeader['payment_method']));
     if (!in_array($paymentMethod, ['cash','qris','transfer','card'], true)) $paymentMethod = 'cash';
     $notes = trim((string)($payload['notes'] ?? $oldHeader['notes']));
-    $discount = (float)($payload['discount_amount'] ?? 0);
-    $tax = (float)($payload['tax_amount'] ?? 0);
-    $fee = (float)($payload['extra_fee'] ?? 0);
-
-    $subtotal = 0.0;
-    foreach ($newItems as &$it) {
-      $it['qty'] = (float)($it['qty'] ?? 0);
-      $it['price_each'] = (float)($it['price_each'] ?? 0);
-      $itemDiscount = (float)($it['item_discount'] ?? 0);
-      if ($it['qty'] <= 0 || (int)($it['product_id'] ?? 0) <= 0) throw new Exception('Item tidak valid.');
-      $line = max(0, ($it['qty'] * $it['price_each']) - $itemDiscount);
-      $it['line_total'] = $line;
-      $subtotal += $line;
+    $discount = pos_minor((string)($payload['discount_amount'] ?? 0));
+    $tax = pos_minor((string)($payload['tax_amount'] ?? 0));
+    $fee = pos_minor((string)($payload['extra_fee'] ?? 0));
+    $subtotal = 0;
+    foreach ($newItems as &$item) {
+      $qty = filter_var($item['qty'] ?? null, FILTER_VALIDATE_INT);
+      $price = pos_minor((string)($item['price_each'] ?? 0));
+      $itemDiscount = pos_minor((string)($item['item_discount'] ?? 0));
+      if (!$qty || $qty < 1 || (int)($item['product_id'] ?? 0) <= 0) throw new RuntimeException('Item tidak valid.');
+      $line = $qty * $price;
+      if (!is_int($line) || $line > 999999999999999) throw new RuntimeException('Nilai item melebihi batas.');
+      $item['qty'] = $qty;
+      $item['price_each'] = pos_decimal($price);
+      $item['line_minor'] = max(0, $line - $itemDiscount);
+      $subtotal += $item['line_minor'];
+      if ($subtotal > 999999999999999) throw new RuntimeException('Total revisi melebihi batas.');
     }
-    unset($it);
+    unset($item);
     $grand = max(0, $subtotal - $discount + $tax + $fee);
+    if ($grand > 999999999999999) throw new RuntimeException('Total revisi melebihi batas.');
     $branchId = (int)($oldItems[0]['branch_id'] ?? active_branch_id());
-
-    apply_sale_stock_items($newItems, $branchId, (int)$actor['id'], $newCode);
+    $stockFactors = sale_revision_stock_quantities($db, $newItems, $branchId);
 
     $ins = $db->prepare("INSERT INTO sales
       (transaction_code, base_sale_code, revision_suffix, revision_no, is_active_revision, revised_from_sale_id,
@@ -259,6 +265,7 @@ function revise_sale_transaction(string $sourceTransactionCode, array $payload, 
 
     $sourceId = (int)$oldHeader['id'];
     $originalId = (int)($oldItems[0]['original_sale_id'] ?? $sourceId);
+    $snapshots = array_column($oldItems, 'pos_product_name', 'product_id');
     foreach ($newItems as $it) {
       $ins->execute([
         $newCode,
@@ -273,13 +280,13 @@ function revise_sale_transaction(string $sourceTransactionCode, array $payload, 
         $originalId,
         (int)$it['product_id'],
         $branchId,
-        (float)$it['qty'],
-        (float)$it['price_each'],
-        (float)$it['line_total'],
-        $discount,
-        $tax,
-        $fee,
-        $grand,
+        $it['qty'],
+        $it['price_each'],
+        pos_decimal($it['line_minor']),
+        pos_decimal($discount),
+        pos_decimal($tax),
+        pos_decimal($fee),
+        pos_decimal($grand),
         $paymentMethod,
         $oldItems[0]['payment_proof_path'] ?? null,
         $customerName !== '' ? $customerName : null,
@@ -288,12 +295,31 @@ function revise_sale_transaction(string $sourceTransactionCode, array $payload, 
         (int)($oldItems[0]['created_by'] ?? $actor['id']),
         $soldAt,
       ]);
+      $newId = (int)$db->lastInsertId();
+      $pid = (int)$it['product_id'];
+      if (isset($stockFactors[$pid])) {
+        add_stock_ledger(['branch_id' => $branchId, 'product_id' => $pid, 'trans_type' => 'sale_revision_apply',
+          'ref_table' => 'sales', 'ref_id' => $newId, 'qty_out' => round($it['qty'] * $stockFactors[$pid], 4),
+          'note' => 'Apply revisi ' . $newCode, 'created_by' => (int)$actor['id']]);
+      }
+      if (array_key_exists('pos_product_name', $oldItems[0])) {
+        $db->prepare("UPDATE sales SET pos_product_name=?, pos_cashier_name=?, pos_tender=?, pos_occurred_at_ms=? WHERE id=?")
+          ->execute([$snapshots[$pid] ?? null, $oldItems[0]['pos_cashier_name'], $oldItems[0]['pos_tender'],
+            $oldItems[0]['pos_occurred_at_ms'], $newId]);
+      }
+    }
+    if (!empty($oldItems[0]['order_id'])) {
+      $original = $oldItems[0];
+      $db->prepare("UPDATE sales SET order_id=?, customer_id=?, loyalty_points_earned=?, loyalty_points_redeemed=?,
+        loyalty_remainder_before=?, loyalty_remainder_after=? WHERE transaction_code=?")
+        ->execute([$original['order_id'], $original['customer_id'], $original['loyalty_points_earned'],
+          $original['loyalty_points_redeemed'], $original['loyalty_remainder_before'], $original['loyalty_remainder_after'], $newCode]);
     }
 
-    $db->commit();
+    if ($ownsTransaction) $db->commit();
     return $newCode;
   } catch (Throwable $e) {
-    if ($db->inTransaction()) $db->rollBack();
+    if ($ownsTransaction && $db->inTransaction()) $db->rollBack();
     throw $e;
   }
 }

@@ -1,0 +1,226 @@
+<?php
+declare(strict_types=1);
+
+/** Requires a fresh, structure-only dump and both app/config and HTTP server on the same loopback fixture. */
+$root = (string)getenv('HOPE_POS_FIXTURE_URL');
+$config = require (string)getenv('HOPE_POS_FIXTURE_CONFIG');
+$database = $config['db'];
+if (!preg_match('~^http://127\.0\.0\.1:[0-9]+$~D', $root) || $database['host'] !== '127.0.0.1'
+  || !preg_match('/^hope_pos_[a-z0-9_]+_test$/D', $database['name'])) {
+  throw new RuntimeException('An isolated loopback POS fixture is required.');
+}
+$db = new PDO("mysql:host={$database['host']};port={$database['port']};dbname={$database['name']};charset=utf8mb4",
+  $database['user'], $database['pass'], [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+
+function check(bool $ok, string $message): void {
+  if (!$ok) throw new RuntimeException($message);
+}
+
+function request(string $action, array $data = [], int $expected = 200, ?string $proof = null,
+                 ?string $deviceOverride = null, bool $tls = true): array {
+  global $root, $token, $device;
+  $raw = json_encode($data, JSON_THROW_ON_ERROR);
+  $headers = ['Content-Type: application/json'];
+  if ($tls) $headers[] = 'X-Forwarded-Proto: https';
+  if (isset($token)) {
+    $headers[] = 'Authorization: Bearer ' . $token;
+    $headers[] = 'X-POS-Device: ' . ($deviceOverride ?? $device);
+  }
+  if ($proof !== null) {
+    $boundary = bin2hex(random_bytes(16));
+    $headers[0] = 'Content-Type: multipart/form-data; boundary=' . $boundary;
+    $raw = "--$boundary\r\nContent-Disposition: form-data; name=\"payload\"\r\n\r\n$raw\r\n"
+      . "--$boundary\r\nContent-Disposition: form-data; name=\"proof\"; filename=\"proof.png\"\r\n"
+      . "Content-Type: image/png\r\n\r\n$proof\r\n--$boundary--\r\n";
+  }
+  $ctx = stream_context_create(['http' => ['method' => 'POST', 'header' => $headers,
+    'content' => $raw, 'ignore_errors' => true, 'timeout' => 10]]);
+  $body = file_get_contents("$root/api/pos_android.php?action=$action", false, $ctx);
+  preg_match('/\s([0-9]{3})\s/', $http_response_header[0] ?? '', $status);
+  check((int)($status[1] ?? 0) === $expected, "$action expected $expected, got " . ($status[1] ?? '?') . ' ' . substr((string)$body, 0, 300));
+  return json_decode($body, true, 32, JSON_THROW_ON_ERROR);
+}
+
+function uuid(): string {
+  $hex = bin2hex(random_bytes(16));
+  return substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-4' . substr($hex, 13, 3)
+    . '-a' . substr($hex, 17, 3) . '-' . substr($hex, 20);
+}
+
+function by_id(array $rows, int $id): array {
+  return array_column($rows, null, 'id')[$id];
+}
+
+function item(array $product, int $qty, string $bomVersion = ''): array {
+  return ['product_id' => $product['id'], 'qty' => $qty, 'unit_minor' => $product['unit_minor'],
+    'name' => $product['name'], 'policy_version' => $product['policy_version'], 'bom_version' => $bomVersion];
+}
+
+check((int)$db->query("SELECT COUNT(*) FROM products")->fetchColumn() === 0, 'Fixture must be empty.');
+$device = array_key_first($config['pos_android']['devices']);
+$password = bin2hex(random_bytes(16));
+$db->exec("INSERT INTO branches (id,branch_code,branch_name) VALUES (1,'FIX','Cabang Uji'),(2,'SECOND','Cabang Lain')");
+$db->exec("INSERT INTO roles (id,role_key,role_name,is_active) VALUES (1,'owner','Owner',1),(2,'kasir','Kasir',1)");
+$db->exec("INSERT INTO role_permissions (role_id,menu_key,can_view,can_create) VALUES (2,'pos',1,0)");
+$db->prepare("INSERT INTO users (id,username,name,role,role_id,password_hash) VALUES
+  (1,'uji-pos','Kasir Uji','owner',1,?),(2,'uji-tanpa-hak','Kasir Terbatas','admin',2,?)")
+  ->execute([password_hash($password, PASSWORD_DEFAULT), password_hash($password, PASSWORD_DEFAULT)]);
+$db->exec("INSERT INTO settings (`key`,value) VALUES
+  ('pos_autoproduction_enabled','1'),('loyalty_point_value','1000'),('loyalty_remainder_mode','carry')");
+$db->exec("INSERT INTO product_categories (id,name) VALUES (1,'Menu'),(2,'Minuman')");
+$db->exec("INSERT INTO products (id,name,category,price,product_type,track_stock,show_on_pos,show_on_landing,
+  allow_bom,base_unit,sale_unit,sale_to_base_factor,image_path) VALUES
+  (11,'Teh','Minuman',2500.25,'service',0,1,1,0,'gelas','gelas',1,'11111111111111111111111111111111.png'),
+  (21,'Mie','Menu',7000.50,'finished_good',1,1,1,1,'porsi','paket',2,NULL),
+  (31,'Tepung','Material',0,'raw_material',1,0,0,0,'g','g',1,NULL),
+  (41,'Hadiah','Menu',0,'service',0,0,0,0,'pcs','pcs',1,NULL)");
+$db->exec("INSERT INTO stock_ledger (branch_id,product_id,trans_type,ref_table,ref_id,qty_in) VALUES
+  (1,31,'fixture','fixture',1,100),(2,31,'fixture','fixture',2,500)");
+$db->exec("INSERT INTO bom_headers (id,branch_id,finished_product_id,bom_code,bom_name,yield_qty) VALUES (1,1,21,'MIE-1','Resep Mie',2)");
+$db->exec("INSERT INTO bom_items (id,bom_id,material_product_id,qty_per_yield) VALUES (1,1,31,5)");
+$db->exec("INSERT INTO customers (id,name,loyalty_points,loyalty_remainder) VALUES (1,'Pelanggan Uji',30,900)");
+$db->exec("INSERT INTO loyalty_rewards (id,product_id,points_required) VALUES (1,41,5)");
+$db->exec("INSERT INTO orders (id,order_code,customer_id) VALUES (1,'WEB-TEST',1),(2,'WEB-CONFLICT',1)");
+$db->exec("INSERT INTO order_items (order_id,product_id,qty,price_each,subtotal)
+  VALUES (1,21,1,7000.50,7000.50),(2,11,1,2500.25,2500.25)");
+
+$credentials = ['device_id' => $device, 'username' => 'uji-pos', 'password' => $password];
+request('login', $credentials, 400, tls: false);
+request('login', array_replace($credentials, ['device_id' => uuid()]), 403);
+request('login', array_replace($credentials, ['username' => 'uji-tanpa-hak']), 403);
+request('initial', [], 401);
+$login = request('login', $credentials);
+$token = $login['token'];
+request('initial', [], 401, deviceOverride: uuid());
+$initial = request('initial');
+check($initial['full'] && array_column($initial['products'], 'id') === [11, 21]
+  && array_column($initial['categories'], 'name') === ['Menu', 'Minuman'], 'Initial catalog parity.');
+$tea = by_id($initial['products'], 11);
+$noodle = by_id($initial['products'], 21);
+$bomVersion = $initial['bom'][0]['version'];
+$orders = array_column($initial['orders'], null, 'id');
+check($tea['name'] === 'Teh' && $tea['category'] === 'Minuman' && $tea['unit_minor'] === 250025
+  && str_contains($tea['image_url'], '/download.php?type=image&f=11111111111111111111111111111111.png')
+  && !empty($tea['image_version']) && (float)$noodle['sale_to_base_factor'] === 2.0, 'Catalog attributes and official image.');
+check(count($initial['stock']) === 1 && (float)$initial['stock'][0]['base_qty'] === 100.0, 'Stock is branch scoped.');
+check(request('delta', ['cursor' => $initial['cursor']])['products'] === [], 'Unchanged catalog should be empty.');
+$db->beginTransaction();
+$db->exec("UPDATE products SET name='Temporary' WHERE id=11");
+$db->rollBack();
+check(request('delta', ['cursor' => $initial['cursor']])['cursor'] === $initial['cursor'], 'Rolled-back change must not publish.');
+$db->exec("UPDATE products SET name='Teh Baru', image_path='22222222222222222222222222222222.png' WHERE id=11");
+$db->exec("INSERT INTO products (id,name,category,price,product_type,track_stock) VALUES (51,'Uji Tambah','Menu',1.01,'service',0)");
+$added = request('delta', ['cursor' => $initial['cursor']]);
+check(array_column($added['products'], 'id') === [11, 51] && $added['products'][0]['name'] === 'Teh Baru'
+  && $added['products'][0]['image_version'] !== $tea['image_version'], 'Insert, update and image replacement must publish.');
+$db->exec("UPDATE products SET show_on_pos=0, show_on_landing=0, pos_deactivated_at=NOW() WHERE id=51");
+$removed = request('delta', ['cursor' => $added['cursor']]);
+check($removed['removed_product_ids'] === [51], 'Deactivation must publish a tombstone.');
+
+$day = new DateTimeImmutable('yesterday 23:59:59', new DateTimeZone('Asia/Jakarta'));
+$epoch = $day->getTimestamp();
+$db->exec("UPDATE pos_android_grants SET issued_at=" . ($epoch - 60));
+$sale = fn(array $lines, int $total, array $extra = []): array => $extra + [
+  'sale_id' => uuid(), 'branch_id' => 1, 'cashier_id' => 1, 'occurred_at' => $epoch * 1000 + 123,
+  'items' => $lines, 'total_minor' => $total, 'tender_minor' => $total, 'payment_method' => 'cash',
+];
+
+$cash = $sale([item($tea, 2)], 500050);
+$posted = request('checkout', $cash);
+for ($i = 0; $i < 10; $i++) check(request('checkout', $cash) === $posted, 'Replay changed result.');
+check(request('checkout', array_replace($cash, ['tender_minor' => 600000]), 409)['error'] === 'IDEMPOTENCY_CONFLICT',
+  'Mutated replay not refused.');
+$before = (int)$db->query("SELECT COUNT(*) FROM pos_android_operations")->fetchColumn();
+$db->exec("UPDATE products SET price=2600.25 WHERE id=11");
+check(request('checkout', $sale([item($tea, 1)], 250025), 409)['error'] === 'PRICE_CONFLICT', 'Stale price conflict.');
+$db->exec("UPDATE products SET price=2500.25 WHERE id=11");
+$db->exec("UPDATE bom_items SET qty_per_yield=6 WHERE id=1");
+check(request('checkout', $sale([item($noodle, 1, $bomVersion)], 700050), 409)['error'] === 'BOM_CONFLICT', 'Stale BOM conflict.');
+$bomVersion = request('initial')['bom'][0]['version'];
+check(request('checkout', $sale([item($noodle, 500, $bomVersion)], 350025000), 409)['error'] === 'STOCK_CONFLICT',
+  'Insufficient material must reject atomically.');
+check((int)$db->query("SELECT COUNT(*) FROM pos_android_operations")->fetchColumn() === $before, 'Failed operations left idempotency rows.');
+$db->exec("UPDATE orders SET status='processing' WHERE id=2");
+check(request('checkout', $sale([item($tea, 1)], 250025, ['order_id' => 2, 'order_version' => $orders[2]['version']]), 409)['error']
+  === 'ORDER_CONFLICT', 'Web claim must prevent stale order checkout.');
+
+$proof = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', true);
+foreach ([$tea, $added['products'][0]] as $catalogItem) {
+  $file = $catalogItem['image_path'];
+  $path = rtrim((string)getenv('HOPE_UPLOAD_BASE'), '/\\') . '/images/' . $file;
+  check(file_put_contents($path, $proof) === strlen($proof), 'Could not create synthetic catalog image.');
+  check(file_get_contents($catalogItem['image_url']) === $proof, 'Catalog URL did not return the official image bytes.');
+}
+$qris = $sale([item($noodle, 1, $bomVersion)], 700050, [
+  'payment_method' => 'qris', 'proof_sha256' => hash('sha256', $proof), 'order_id' => 1, 'order_version' => $orders[1]['version'],
+  'rewards' => [['id' => 1, 'product_id' => 41, 'qty' => 2, 'points_required' => 5]],
+]);
+check(request('checkout', $qris, 422)['error'] === 'QRIS_PROOF_REQUIRED', 'Missing QRIS proof accepted.');
+$db->exec("UPDATE customers SET loyalty_points=1 WHERE id=1");
+check(request('checkout', $qris, 409, $proof)['error'] === 'LOYALTY_CONFLICT', 'Insufficient points must reject.');
+check((int)$db->query("SELECT COUNT(*) FROM production_headers")->fetchColumn() === 0, 'Rejected loyalty posted production.');
+$db->exec("UPDATE customers SET loyalty_points=30 WHERE id=1");
+$paid = request('checkout', $qris, 200, $proof);
+check(request('checkout', $qris, 200, $proof) === $paid, 'QRIS replay changed result.');
+check((int)$db->query("SELECT COUNT(*) FROM production_headers WHERE status='posted'")->fetchColumn() === 1
+  && (int)$db->query("SELECT COUNT(*) FROM sales_production_links")->fetchColumn() === 1, 'BOM production/link duplicated or absent.');
+check((float)$db->query("SELECT SUM(qty_in-qty_out) FROM stock_ledger WHERE branch_id=1 AND product_id=31")->fetchColumn() === 94.0,
+  'Wrong BOM material usage for base conversion.');
+check((int)$db->query("SELECT loyalty_points FROM customers WHERE id=1")->fetchColumn() === 27
+  && (int)$db->query("SELECT loyalty_remainder FROM customers WHERE id=1")->fetchColumn() === 901, 'Loyalty calculation or replay mismatch.');
+check($db->query("SELECT status FROM orders WHERE id=1")->fetchColumn() === 'completed', 'Order was not completed.');
+$proofName = $db->query("SELECT payment_proof_path FROM sales WHERE payment_method='qris' LIMIT 1")->fetchColumn();
+$fetchedProof = is_string($proofName) ? file_get_contents("$root/download.php?type=image&f=$proofName") : false;
+check($fetchedProof === $proof, 'QRIS proof bytes differ. Expected ' . strlen($proof) . ', received '
+  . strlen((string)$fetchedProof) . ', prefix ' . bin2hex(substr((string)$fetchedProof, 0, 12)) . '.');
+
+$dayText = $day->format('Y-m-d');
+$saleDelta = request('delta', ['cursor' => $removed['cursor']]);
+check(in_array($dayText, $saleDelta['report_days'], true) && $saleDelta['orders'] === [],
+  'Offline checkout must publish the original report date and remove completed orders from pending.');
+$report = request('report', ['date' => $dayText]);
+check($report['summary']['net_minor'] === 1200100 && $report['summary']['active'] === 2, 'Business-day totals must use original time.');
+check(request('report', ['date' => $day->modify('+1 day')->format('Y-m-d')])['summary']['net_minor'] === 0, 'Offline sale leaked into sync date.');
+check((int)$db->query("SELECT MIN(UNIX_TIMESTAMP(sold_at)) FROM sales")->fetchColumn() === $epoch, 'Original transaction timestamp lost.');
+check((int)$db->query("SELECT MIN(pos_occurred_at_ms) FROM sales")->fetchColumn() === $epoch * 1000 + 123,
+  'Original Android timestamp precision lost.');
+
+$revise = ['operation_id' => uuid(), 'transaction_code' => $posted['transaction_code'], 'reason' => 'Jumlah semula keliru',
+  'items' => [['product_id' => 11, 'qty' => 1]]];
+$revised = request('revise', $revise);
+check(request('revise', $revise) === $revised, 'Revision replay changed result.');
+$return = ['operation_id' => uuid(), 'transaction_code' => $revised['transaction_code'], 'reason' => 'Barang dikembalikan'];
+$returned = request('return', $return);
+check(request('return', $return) === $returned, 'Return replay changed result.');
+check(request('report', ['date' => $dayText])['summary']['net_minor'] === 700050, 'Report missed revision/return.');
+
+$webSession = json_decode(file_get_contents("$root/fixture-web-session.php"), true, 16, JSON_THROW_ON_ERROR);
+$headers = ['Cookie: ' . $webSession['cookie'], 'User-Agent: HOPePOSAndroidWebView',
+  'Content-Type: application/x-www-form-urlencoded'];
+$web = static function (string $path, ?array $fields = null) use ($root, $headers, $webSession): string {
+  $http = ['method' => $fields === null ? 'GET' : 'POST', 'header' => $headers, 'ignore_errors' => true, 'follow_location' => 0];
+  if ($fields !== null) $http['content'] = http_build_query($fields + ['_csrf' => $webSession['csrf']]);
+  return file_get_contents($root . $path, false, stream_context_create(['http' => $http]));
+};
+check(str_contains($web('/pos/index.php'), 'Teh Baru'), 'WebView POS catalog did not render.');
+$web('/pos/index.php', ['action' => 'add', 'product_id' => 11]);
+$web('/pos/index.php', ['action' => 'checkout', 'payment_method' => 'cash']);
+check((int)$db->query("SELECT COUNT(*) FROM sales WHERE transaction_code LIKE 'TRX-%'")->fetchColumn() === 1,
+  'Legacy WebView cash checkout did not post through the shared service.');
+$legacyReport = $web('/pos/report.php?date=' . $dayText);
+check(str_contains($legacyReport, 'data-is-android-app="1"')
+  && str_contains($legacyReport, 'data-document-type="sales_report"')
+  && str_contains($legacyReport, 'PENJUALAN BERSIH'), 'Legacy WebView report payload unavailable.');
+$closing = $web('/pos/report.php?close=1');
+check(str_contains($closing, 'Selesaikan &amp; Logout'), 'Legacy WebView closing report did not render.');
+try {
+  $db->exec("DELETE FROM products WHERE id=11");
+  throw new RuntimeException('Hard delete unexpectedly succeeded.');
+} catch (PDOException $error) {
+  check($error->getCode() === '45000', 'Unexpected error on guarded product delete.');
+}
+$db->exec("UPDATE products SET show_on_pos=0, show_on_landing=0 WHERE id=11");
+check((int)$db->query("SELECT COUNT(*) FROM sales WHERE product_id=11")->fetchColumn() === 3, 'Soft deletion damaged sales history.');
+$db->exec("UPDATE branches SET is_active=0 WHERE id=1");
+request('delta', ['cursor' => $added['cursor']], 401);
+echo "POS Android offline integration passed (MariaDB dump baseline).\n";

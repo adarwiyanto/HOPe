@@ -3,6 +3,7 @@ package id.my.hopenoodles.hopepos.bluetooth
 import android.graphics.Bitmap
 import id.my.hopenoodles.hopepos.data.model.ReceiptPayload
 import java.io.ByteArrayOutputStream
+import java.math.BigDecimal
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -41,15 +42,15 @@ object EscPosFormatter {
         payload.items.forEach {
             out.write(text(it.name)); out.write(newLine())
             val qty = trimDouble(it.qty)
-            val left = "$qty x ${money(it.price)}"
-            out.write(text(twoColumn(left, money(it.subtotal))))
+            val left = "$qty x ${money(it.price, payload.minorUnits)}"
+            out.write(text(twoColumn(left, money(it.subtotal, payload.minorUnits))))
             out.write(newLine())
         }
 
         divider(out)
-        out.write(text(twoColumn("TOTAL", money(payload.total)))); out.write(newLine())
-        out.write(text(twoColumn("BAYAR", money(payload.bayar)))); out.write(newLine())
-        out.write(text(twoColumn("KEMBALI", money(payload.kembalian)))); out.write(newLine())
+        out.write(text(twoColumn("TOTAL", money(payload.total, payload.minorUnits)))); out.write(newLine())
+        out.write(text(twoColumn("BAYAR", money(payload.bayar, payload.minorUnits)))); out.write(newLine())
+        out.write(text(twoColumn("KEMBALI", money(payload.kembalian, payload.minorUnits)))); out.write(newLine())
         out.write(text("Metode: ${payload.paymentMethod}")); out.write(newLine())
         divider(out)
         writeCenteredLine(out, payload.footer)
@@ -148,7 +149,10 @@ object EscPosFormatter {
         return safeLeft + " ".repeat(spaces) + right
     }
 
-    private fun money(value: Long): String = NumberFormat.getNumberInstance(Locale("in", "ID")).format(value)
+    private fun money(value: Long, minorUnits: Boolean = false): String {
+        val amount = if (minorUnits) BigDecimal.valueOf(value, 2) else BigDecimal.valueOf(value)
+        return NumberFormat.getNumberInstance(Locale("in", "ID")).format(amount)
+    }
 
     private fun trimDouble(v: Double): String {
         val longV = v.toLong()
