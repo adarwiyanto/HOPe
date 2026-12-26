@@ -32,6 +32,7 @@ data class ReceiptPayload(
     val reportTitle: String = "",
     val periodLabel: String = "",
     val summaryLines: List<ReceiptSummaryLine> = emptyList(),
+    val minorUnits: Boolean = false,
 ) {
     companion object {
         fun fromJson(raw: String): ReceiptPayload {

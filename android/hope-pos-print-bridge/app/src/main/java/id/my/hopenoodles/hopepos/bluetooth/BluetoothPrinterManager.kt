@@ -75,13 +75,17 @@ class BluetoothPrinterManager(context: Context) {
     }
 
     suspend fun autoConnect(mac: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching { connect(mac) }
+        ioMutex.withLock {
+            runCatching { ensureConnected(mac); Unit }
+        }
     }
 
     suspend fun reconnect(mac: String): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            disconnect()
-            connect(mac)
+        ioMutex.withLock {
+            runCatching {
+                disconnect()
+                connect(mac)
+            }
         }
     }
 
@@ -106,7 +110,10 @@ class BluetoothPrinterManager(context: Context) {
     private fun ensureConnected(mac: String): BluetoothSocket {
         if (mac.isBlank()) throw PrinterException("PRINTER_NOT_SELECTED", "MAC printer kosong")
         val current = activeSocket
-        if (current != null && current.isConnected) return current
+        if (current != null && current.isConnected && current.remoteDevice.address.equals(mac, ignoreCase = true)) {
+            return current
+        }
+        disconnect()
         connect(mac)
         return activeSocket ?: throw PrinterException("CONNECT_FAILED", "Socket printer tidak tersedia")
     }
