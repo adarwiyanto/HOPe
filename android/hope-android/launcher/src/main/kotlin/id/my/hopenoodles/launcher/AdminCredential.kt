@@ -15,27 +15,37 @@ import javax.crypto.spec.PBEKeySpec
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 
-internal class AdminCredential(context: Context) {
+internal const val ADMIN_PIN_LENGTH = 6
+
+internal fun isAdminPin(input: CharSequence): Boolean =
+    input.length == ADMIN_PIN_LENGTH && input.all { it in '0'..'9' }
+
+internal class AdminCredential(context: Context, private val keyAlias: String = "hope_admin_verifier_v1") {
     private val prefs = context.getSharedPreferences("admin_verifier", Context.MODE_PRIVATE)
     private val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
 
     val configured: Boolean get() = prefs.contains("verifier")
+    val needsPinMigration: Boolean get() = configured && prefs.getString("credential_type", null) != PIN_TYPE
 
     @Synchronized
-    fun enroll(password: CharArray) {
+    fun enrollPin(pin: CharArray) {
         check(!configured)
-        save(password)
+        savePin(pin)
     }
 
     @Synchronized
-    fun change(current: CharArray, replacement: CharArray) {
-        check(verify(current)) { "Password saat ini salah." }
-        save(replacement)
+    fun replaceWithPin(current: CharArray, replacement: CharArray) {
+        require(replacement.size == ADMIN_PIN_LENGTH && replacement.all { it in '0'..'9' }) {
+            "PIN harus terdiri dari 6 angka."
+        }
+        val legacy = needsPinMigration
+        check(verify(current)) { if (legacy) "Password lama salah." else "PIN saat ini salah." }
+        savePin(replacement)
     }
 
     @Synchronized
-    fun verify(password: CharArray): Boolean {
+    fun verify(input: CharArray): Boolean {
         val remaining = if (bootCount >= 0 && bootCount == prefs.getInt("boot_count", -1)) {
             prefs.getLong("elapsed_until", 0L) - SystemClock.elapsedRealtime()
         } else {
@@ -45,7 +55,8 @@ internal class AdminCredential(context: Context) {
         if (!configured) return false
         val salt = Base64.decode(checkNotNull(prefs.getString("salt", null)), Base64.NO_WRAP)
         val expected = Base64.decode(checkNotNull(prefs.getString("verifier", null)), Base64.NO_WRAP)
-        val valid = MessageDigest.isEqual(expected, verifier(password, salt, false))
+        val valid = (needsPinMigration || (input.size == ADMIN_PIN_LENGTH && input.all { it in '0'..'9' })) &&
+            MessageDigest.isEqual(expected, verifier(input, salt, false))
         val update = prefs.edit()
         if (valid) {
             update.remove("failures").remove("elapsed_until").remove("wall_until").remove("boot_count")
@@ -61,13 +72,14 @@ internal class AdminCredential(context: Context) {
         return valid
     }
 
-    private fun save(password: CharArray) {
-        require(password.size in 10..128) { "Gunakan password 10–128 karakter." }
+    private fun savePin(pin: CharArray) {
+        require(pin.size == ADMIN_PIN_LENGTH && pin.all { it in '0'..'9' }) { "PIN harus terdiri dari 6 angka." }
         val salt = ByteArray(32).also(SecureRandom()::nextBytes)
-        val verifier = verifier(password, salt, true)
+        val verifier = verifier(pin, salt, true)
         check(prefs.edit()
             .putString("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString("verifier", Base64.encodeToString(verifier, Base64.NO_WRAP))
+            .putString("credential_type", PIN_TYPE)
             .remove("failures").remove("elapsed_until").remove("wall_until").remove("boot_count").commit())
     }
 
@@ -79,10 +91,10 @@ internal class AdminCredential(context: Context) {
             spec.clearPassword()
         }
         try {
-            val key = keyStore.getKey(KEY, null) as? SecretKey ?: run {
+            val key = keyStore.getKey(keyAlias, null) as? SecretKey ?: run {
                 check(allowNewKey && !configured) { "Kunci administrator tidak tersedia." }
                 val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore")
-                generator.init(KeyGenParameterSpec.Builder(KEY, KeyProperties.PURPOSE_SIGN).build())
+                generator.init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_SIGN).build())
                 generator.generateKey()
             }
             return Mac.getInstance("HmacSHA256").apply { init(key) }.doFinal(derived)
@@ -92,7 +104,7 @@ internal class AdminCredential(context: Context) {
     }
 
     private companion object {
-        const val KEY = "hope_admin_verifier_v1"
+        const val PIN_TYPE = "pin6"
         const val MAX_DELAY = 300_000L
     }
 }

@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.UserManager
 import android.provider.Settings
@@ -63,7 +64,7 @@ internal class DevicePolicy(private val context: Context) {
         val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val launchers = pm.queryIntentActivities(homeIntent, 0).map { it.activityInfo.packageName }
-        val settings = Intent(Settings.ACTION_SETTINGS).resolveActivity(pm)?.packageName
+        val settings = settingsIntent()?.component?.packageName
         return pm.queryIntentActivities(launchIntent, 0)
             .filter { app ->
                 val pkg = app.activityInfo.packageName
@@ -153,5 +154,34 @@ internal class DevicePolicy(private val context: Context) {
         } else {
             activity.startActivity(intent)
         }
+    }
+
+    /** Returns true when the caller needs to revoke a temporary Settings allowlist entry. */
+    fun openAndroidSettings(activity: Activity): Boolean {
+        check(isOwner)
+        val intent = checkNotNull(settingsIntent()) { "Pengaturan Android tidak tersedia di perangkat ini." }
+        if (!kiosk) {
+            activity.startActivity(intent)
+            return false
+        }
+
+        val settingsPackage = checkNotNull(intent.component).packageName
+        val normalPackages = dpm.getLockTaskPackages(admin)
+        try {
+            dpm.setLockTaskPackages(admin, (normalPackages.toSet() + settingsPackage).toTypedArray())
+            val options = ActivityOptions.makeBasic().setLockTaskEnabled(true).toBundle()
+            activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), options)
+        } catch (error: RuntimeException) {
+            dpm.setLockTaskPackages(admin, normalPackages)
+            throw error
+        }
+        return true
+    }
+
+    private fun settingsIntent(): Intent? {
+        val intent = Intent(Settings.ACTION_SETTINGS)
+        val component = pm.resolveActivity(intent, PackageManager.MATCH_SYSTEM_ONLY)?.activityInfo
+            ?.takeUnless { it.packageName == "android" } ?: return null
+        return intent.setClassName(component.packageName, component.name)
     }
 }

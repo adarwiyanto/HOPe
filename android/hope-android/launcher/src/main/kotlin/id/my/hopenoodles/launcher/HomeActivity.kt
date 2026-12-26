@@ -4,8 +4,9 @@ import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -17,8 +18,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -48,10 +53,13 @@ class HomeActivity : ComponentActivity() {
     private lateinit var credential: AdminCredential
     private var adminUntil by mutableLongStateOf(0L)
     private var page by mutableStateOf(Page.HOME)
-    private var protectedRequest by mutableStateOf<Page?>(null)
+    private var protectedRequest by mutableStateOf<AdminDestination?>(null)
     private var alert by mutableStateOf<String?>(null)
     private var refresh by mutableIntStateOf(0)
     private var autoStartRequested = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var androidSettingsAllowed = false
+    private val revokeAndroidSettings = Runnable { closeAndroidSettingsAccess() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,6 +83,7 @@ class HomeActivity : ComponentActivity() {
 
     override fun onPostResume() {
         super.onPostResume()
+        closeAndroidSettingsAccess()
         refresh++
         window.decorView.post(::activateKiosk)
     }
@@ -102,18 +111,45 @@ class HomeActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        closeAndroidSettingsAccess()
+        super.onDestroy()
+    }
+
+    private fun closeAndroidSettingsAccess() {
+        handler.removeCallbacks(revokeAndroidSettings)
+        if (androidSettingsAllowed) {
+            attempt {
+                policy.apply()
+                androidSettingsAllowed = false
+            }
+        }
+    }
+
     private fun lockAdmin() {
         adminUntil = 0
         page = Page.HOME
     }
 
-    private fun authorize(destination: Page) {
+    private fun authorize(destination: AdminDestination) {
         if (!policy.isOwner) {
             alert = "Provisioning Device Owner diperlukan sebelum konfigurasi administrator."
         } else if (adminUntil > SystemClock.elapsedRealtime()) {
-            page = destination
+            openAuthorized(destination)
         } else {
             protectedRequest = destination
+        }
+    }
+
+    private fun openAuthorized(destination: AdminDestination) = adminAction {
+        when (destination) {
+            AdminDestination.LauncherSettings -> page = Page.SETTINGS
+            AdminDestination.AndroidSettings -> {
+                androidSettingsAllowed = policy.openAndroidSettings(this)
+                if (androidSettingsAllowed) handler.postDelayed(revokeAndroidSettings, ADMIN_SESSION_MS)
+                lockAdmin()
+            }
+            is AdminDestination.OtherApp -> policy.launch(this, destination.packageName, adminAuthorized = true)
         }
     }
 
@@ -158,7 +194,7 @@ class HomeActivity : ComponentActivity() {
                     val notice = when {
                         !policy.isOwner -> "Tablet belum diprovision sebagai Device Owner."
                         !policy.kiosk -> "Kiosk Mode nonaktif"
-                        !credential.configured -> "Password admin belum diatur"
+                        !credential.configured -> "PIN admin belum diatur"
                         else -> null
                     }
                     LauncherDashboard(
@@ -167,26 +203,35 @@ class HomeActivity : ComponentActivity() {
                         notice = notice,
                         openPos = { attempt { policy.launch(this@HomeActivity, POS_PACKAGE) } },
                         openApp = { app -> attempt { policy.launch(this@HomeActivity, app.activityInfo.packageName) } },
-                        otherApps = { authorize(Page.APPS) },
-                        settings = { authorize(Page.SETTINGS) },
+                        otherApps = { page = Page.APPS },
+                        settings = { authorize(AdminDestination.LauncherSettings) },
                     )
                 } else {
                     LauncherBanner(now, 108.dp)
-                    if (page == Page.APPS) OtherApps(installed, enabled)
+                    if (page == Page.APPS) AppDrawer(installed, enabled)
                     else AdminSettings(installed, enabled)
                 }
             }
         }
         protectedRequest?.let { destination ->
-            PasswordDialog(enroll = !credential.configured, change = false, close = { protectedRequest = null }) { current, next ->
+            val mode = when {
+                !credential.configured -> PinDialogMode.ENROLL
+                credential.needsPinMigration -> PinDialogMode.MIGRATE
+                else -> PinDialogMode.UNLOCK
+            }
+            AdminPinDialog(mode, close = { protectedRequest = null }) { current, next ->
                 withContext(Dispatchers.Default) {
-                    if (credential.configured) check(credential.verify(current)) { "Password administrator salah." }
-                    else credential.enroll(next)
+                    when (mode) {
+                        PinDialogMode.ENROLL -> credential.enrollPin(next)
+                        PinDialogMode.MIGRATE -> credential.replaceWithPin(current, next)
+                        PinDialogMode.UNLOCK -> check(credential.verify(current)) { "PIN administrator salah." }
+                        PinDialogMode.CHANGE -> error("Gunakan menu Ubah PIN.")
+                    }
                 }
                 if (protectedRequest == destination) {
                     adminUntil = SystemClock.elapsedRealtime() + ADMIN_SESSION_MS
                     protectedRequest = null
-                    page = destination
+                    openAuthorized(destination)
                 }
             }
         }
@@ -199,28 +244,50 @@ class HomeActivity : ComponentActivity() {
     @Composable
     private fun AppTile(app: ResolveInfo, open: () -> Unit) {
         val icon = remember(app) { app.loadIcon(packageManager).toBitmap(80, 80, Bitmap.Config.ARGB_8888).asImageBitmap() }
+        DrawerTile(app.loadLabel(packageManager).toString(), open) {
+            Image(icon, null, Modifier.size(54.dp))
+        }
+    }
+
+    @Composable
+    private fun DrawerTile(label: String, open: () -> Unit, icon: @Composable () -> Unit) {
         ElevatedCard(onClick = open, colors = CardDefaults.elevatedCardColors(containerColor = Color.White)) {
             Column(Modifier.fillMaxWidth().heightIn(min = 108.dp).padding(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
-                Image(icon, null, Modifier.size(54.dp))
-                Text(app.loadLabel(packageManager).toString(), fontWeight = FontWeight.SemiBold, maxLines = 2)
+                icon()
+                Text(label, fontWeight = FontWeight.SemiBold, maxLines = 2)
             }
         }
     }
 
     @Composable
-    private fun OtherApps(apps: List<ResolveInfo>, enabled: List<String>) {
+    private fun AppDrawer(apps: List<ResolveInfo>, enabled: List<String>) {
+        val accessibleApps = if (policy.kiosk) apps.filter { it.activityInfo.packageName in enabled } else apps
         Column(Modifier.fillMaxSize().padding(18.dp)) {
-            AdminHeader("Aplikasi Lain")
-            if (policy.kiosk) Text("Aplikasi di luar daftar operasional dapat dibuka saat Kiosk Mode dinonaktifkan.")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Daftar Aplikasi", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold)
+                OutlinedButton(onClick = ::lockAdmin) { Text("Kembali") }
+            }
             LazyVerticalGrid(GridCells.Adaptive(142.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                items(apps.filter { it.activityInfo.packageName !in enabled }, key = { it.activityInfo.packageName }) { app ->
-                    AppTile(app) { adminAction {
-                        check(!policy.kiosk) { "Nonaktifkan Kiosk Mode dari Pengaturan Launcher terlebih dahulu." }
-                        policy.launch(this@HomeActivity, app.activityInfo.packageName, adminAuthorized = true)
-                    } }
+                item(key = "android-settings") {
+                    DrawerTile("Pengaturan Android", { authorize(AdminDestination.AndroidSettings) }) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(54.dp))
+                    }
+                }
+                item(key = "launcher-settings") {
+                    DrawerTile("Pengaturan Launcher", { authorize(AdminDestination.LauncherSettings) }) {
+                        Icon(Icons.Default.Build, contentDescription = null, modifier = Modifier.size(54.dp))
+                    }
+                }
+                items(accessibleApps, key = { it.activityInfo.packageName }) { app ->
+                    val pkg = app.activityInfo.packageName
+                    AppTile(app) {
+                        if (pkg in enabled) attempt { policy.launch(this@HomeActivity, pkg) }
+                        else authorize(AdminDestination.OtherApp(pkg))
+                    }
                 }
             }
         }
@@ -228,7 +295,7 @@ class HomeActivity : ComponentActivity() {
 
     @Composable
     private fun AdminSettings(apps: List<ResolveInfo>, enabled: List<String>) {
-        var changePassword by remember { mutableStateOf(false) }
+        var changePin by remember { mutableStateOf(false) }
         var confirmExit by remember { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -244,11 +311,8 @@ class HomeActivity : ComponentActivity() {
                 })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { changePassword = true }) { Text("Ubah Password") }
-                OutlinedButton(onClick = { adminAction {
-                    check(!policy.kiosk) { "Keluar dari mode terbatas sebelum membuka pengaturan Android." }
-                    startActivity(Intent(Settings.ACTION_SETTINGS))
-                } }) { Text("Pengaturan Android") }
+                OutlinedButton(onClick = { adminAction { changePin = true } }) { Text("Ubah PIN") }
+                OutlinedButton(onClick = { authorize(AdminDestination.AndroidSettings) }) { Text("Pengaturan Android") }
                 if (policy.kiosk) OutlinedButton(onClick = { confirmExit = true }) { Text("Keluar dari Mode Terbatas") }
             }
             Text("Urutan shortcut", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -268,10 +332,11 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
-        if (changePassword) {
-            PasswordDialog(enroll = false, change = true, close = { changePassword = false }) { current, replacement ->
-                withContext(Dispatchers.Default) { credential.change(current, replacement) }
-                changePassword = false
+        if (changePin) {
+            AdminPinDialog(PinDialogMode.CHANGE, close = { changePin = false }) { current, replacement ->
+                check(adminUntil > SystemClock.elapsedRealtime()) { "Sesi admin berakhir." }
+                withContext(Dispatchers.Default) { credential.replaceWithPin(current, replacement) }
+                changePin = false
                 lockAdmin()
             }
         }
@@ -304,7 +369,7 @@ class HomeActivity : ComponentActivity() {
     private fun updateShortcuts(packages: List<String>) = adminAction { policy.setShortcuts(packages); refresh++ }
 
     @Composable
-    private fun PasswordDialog(enroll: Boolean, change: Boolean, close: () -> Unit,
+    private fun AdminPinDialog(mode: PinDialogMode, close: () -> Unit,
                                submit: suspend (CharArray, CharArray) -> Unit) {
         var current by remember { mutableStateOf("") }
         var next by remember { mutableStateOf("") }
@@ -312,24 +377,36 @@ class HomeActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         val scope = rememberCoroutineScope()
+        val needsCurrent = mode != PinDialogMode.ENROLL
+        val needsNewPin = mode != PinDialogMode.UNLOCK
+        val currentValid = !needsCurrent || if (mode == PinDialogMode.MIGRATE) current.isNotEmpty() else isAdminPin(current)
+        val title = when (mode) {
+            PinDialogMode.ENROLL -> "Buat PIN Administrator"
+            PinDialogMode.MIGRATE -> "Ganti Password Lama dengan PIN"
+            PinDialogMode.UNLOCK -> "PIN Administrator"
+            PinDialogMode.CHANGE -> "Ubah PIN Administrator"
+        }
         AlertDialog(
             onDismissRequest = { if (!busy) close() },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-            title = { Text(if (enroll) "Buat Password Administrator" else if (change) "Ubah Password" else "Password Administrator") },
+            title = { Text(title) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!enroll) PasswordField(current, { current = it }, if (change) "Password saat ini" else "Password")
-                    if (enroll || change) {
-                        PasswordField(next, { next = it }, "Password baru")
-                        PasswordField(repeat, { repeat = it }, "Ulangi password baru")
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (needsCurrent) {
+                        val legacy = mode == PinDialogMode.MIGRATE
+                        SecretField(current, { current = it }, if (legacy) "Password admin lama" else "PIN saat ini", pin = !legacy)
+                    }
+                    if (needsNewPin) {
+                        SecretField(next, { next = it }, "PIN baru (6 angka)")
+                        SecretField(repeat, { repeat = it }, "Ulangi PIN baru")
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    if ((enroll || change) && (next != repeat || next.length !in 10..128)) {
-                        error = "Password harus sama dan terdiri dari 10–128 karakter."
+                TextButton(enabled = !busy && currentValid, onClick = {
+                    if (needsNewPin && (next != repeat || !isAdminPin(next))) {
+                        error = "Masukkan PIN 6 angka yang sama pada kedua kolom."
                     } else {
                         val input = current.toCharArray()
                         val replacement = next.toCharArray()
@@ -357,14 +434,22 @@ class HomeActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun PasswordField(value: String, onChange: (String) -> Unit, label: String) {
-        OutlinedTextField(value, { if (it.length <= 128) onChange(it) }, label = { Text(label) },
+    private fun SecretField(value: String, onChange: (String) -> Unit, label: String, pin: Boolean = true) {
+        OutlinedTextField(value, {
+            val accepted = if (pin) it.length <= ADMIN_PIN_LENGTH && it.all { digit -> digit in '0'..'9' } else it.length <= 128
+            if (accepted) onChange(it)
+        }, label = { Text(label) },
             visualTransformation = PasswordVisualTransformation(), singleLine = true,
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+            keyboardOptions = KeyboardOptions(keyboardType = if (pin) KeyboardType.NumberPassword else KeyboardType.Password))
     }
 
     private enum class Page { HOME, APPS, SETTINGS }
+    private enum class PinDialogMode { ENROLL, MIGRATE, UNLOCK, CHANGE }
+    private sealed interface AdminDestination {
+        data object LauncherSettings : AdminDestination
+        data object AndroidSettings : AdminDestination
+        data class OtherApp(val packageName: String) : AdminDestination
+    }
 
     companion object {
         internal const val BOOT_HOME = "id.my.hopenoodles.launcher.BOOT_HOME"

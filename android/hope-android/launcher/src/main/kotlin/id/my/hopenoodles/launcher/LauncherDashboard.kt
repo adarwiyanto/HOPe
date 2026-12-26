@@ -110,8 +110,8 @@ internal fun LauncherDashboard(
                     }
                 }
                 Row(Modifier.fillMaxWidth().height(footerHeight), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    AdminTile("Aplikasi Lain", Shape.Grid, Modifier.weight(1f), large, otherApps)
-                    AdminTile("Pengaturan Launcher", Shape.Settings, Modifier.weight(1f), large, settings)
+                    DashboardTile("Daftar Aplikasi", Shape.Grid, Modifier.weight(1f), large, requiresPin = false, click = otherApps)
+                    DashboardTile("Pengaturan Launcher", Shape.Settings, Modifier.weight(1f), large, requiresPin = true, click = settings)
                 }
                 notice?.let {
                     Text(it, color = DeepRed, fontWeight = FontWeight.Medium, fontSize = 12.sp,
@@ -181,23 +181,26 @@ private fun PrimaryTile(modifier: Modifier, large: Boolean, open: () -> Unit) {
 }
 
 @Composable
-private fun AdminTile(label: String, icon: Shape, modifier: Modifier, large: Boolean, click: () -> Unit) {
+private fun DashboardTile(label: String, icon: Shape, modifier: Modifier, large: Boolean,
+                          requiresPin: Boolean, click: () -> Unit) {
     Surface(onClick = click, modifier = modifier.fillMaxHeight(), color = Pink,
         shape = RoundedCornerShape(if (large) 27.dp else 17.dp)) {
         Row(Modifier.padding(horizontal = if (large) 26.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (large) 21.dp else 9.dp)) {
             Box(Modifier.size(if (large) 76.dp else 39.dp)) {
                 DashboardIcon(icon, Red, Modifier.align(Alignment.TopStart).fillMaxSize(.81f))
-                Box(Modifier.align(Alignment.BottomEnd).size(if (large) 35.dp else 20.dp)
-                    .background(Pink, RoundedCornerShape(7.dp)).padding(2.dp)) {
-                    DashboardIcon(Shape.Lock, Red, Modifier.fillMaxSize())
+                if (requiresPin) {
+                    Box(Modifier.align(Alignment.BottomEnd).size(if (large) 35.dp else 20.dp)
+                        .background(Pink, RoundedCornerShape(7.dp)).padding(2.dp)) {
+                        DashboardIcon(Shape.Lock, Red, Modifier.fillMaxSize())
+                    }
                 }
             }
             Box(Modifier.height(if (large) 61.dp else 30.dp).width(2.dp).background(Red))
             Column(Modifier.weight(1f)) {
                 Text(label, fontWeight = FontWeight.ExtraBold, color = Ink, fontSize = if (large) 27.sp else 17.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("Password admin", color = Color(0xFF5A5050), fontSize = if (large) 19.sp else 13.sp)
+                if (requiresPin) Text("PIN admin", color = Color(0xFF5A5050), fontSize = if (large) 19.sp else 13.sp)
             }
             DashboardIcon(Shape.Arrow, Red, Modifier.size(if (large) 28.dp else 15.dp))
         }
