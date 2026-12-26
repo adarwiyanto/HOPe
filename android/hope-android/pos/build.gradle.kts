@@ -12,8 +12,8 @@ android {
         applicationId = "id.my.hopenoodles.hopepos"
         minSdk = 30
         targetSdk = 35
-        versionCode = 6
-        versionName = "2.0"
+        versionCode = 7
+        versionName = "2.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "POS_BASE_URL", "\"https://hopenoodles.my.id\"")
     }

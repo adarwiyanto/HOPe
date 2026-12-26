@@ -45,21 +45,18 @@ class BluetoothPrinterManager(context: Context) {
 
     fun hasRequiredBluetoothPermissionsForSettings(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        return hasConnectPermission() && hasScanPermission()
+        return hasConnectPermission()
     }
 
     fun hasRequiredBluetoothPermissionsForConnect(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        return hasConnectPermission() && hasScanPermission()
+        return hasConnectPermission()
     }
 
     fun getMissingBluetoothPermissionErrorForConnect(): Pair<String, String>? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         if (!hasConnectPermission()) {
             return "MISSING_CONNECT_PERMISSION" to "Izin BLUETOOTH_CONNECT belum diberikan"
-        }
-        if (!hasScanPermission()) {
-            return "MISSING_SCAN_PERMISSION" to "Izin BLUETOOTH_SCAN belum diberikan"
         }
         return null
     }
@@ -101,6 +98,7 @@ class BluetoothPrinterManager(context: Context) {
                 out.flush()
             }.onFailure {
                 Log.e(TAG, "Write ke printer gagal", it)
+                disconnect()
                 throw PrinterException("PRINT_FAILED", "Gagal mengirim data ke printer", it)
             }
         }
@@ -125,16 +123,18 @@ class BluetoothPrinterManager(context: Context) {
         if (!hasConnectPermission()) {
             throw PrinterException("MISSING_CONNECT_PERMISSION", "Izin BLUETOOTH_CONNECT belum diberikan")
         }
-        if (!hasScanPermission()) {
-            throw PrinterException("MISSING_SCAN_PERMISSION", "Izin BLUETOOTH_SCAN belum diberikan")
-        }
         if (!btAdapter.isEnabled) throw PrinterException("BLUETOOTH_OFF", "Bluetooth sedang mati")
 
-        btAdapter.cancelDiscovery()
+        if (hasScanPermission()) btAdapter.cancelDiscovery()
         val device = runCatching { btAdapter.getRemoteDevice(mac) }.getOrElse {
             throw PrinterException("DEVICE_NOT_FOUND", "Perangkat Bluetooth tidak ditemukan", it)
         }
-        Log.d(TAG, "Mulai koneksi ke printer MAC=${device.address}")
+        if (device.bondState != BluetoothDevice.BOND_BONDED) {
+            throw PrinterException("PRINTER_NOT_PAIRED", "Pasangkan printer di Pengaturan Bluetooth Android.")
+        }
+        if (device.type == BluetoothDevice.DEVICE_TYPE_LE) {
+            throw PrinterException("BLE_ONLY", "Printer ini hanya mendukung BLE. POS memerlukan Bluetooth Classic/SPP.")
+        }
 
         val attempts = listOf<(BluetoothDevice) -> BluetoothSocket>(
             { it.createRfcommSocketToServiceRecord(SPP_UUID) },
@@ -165,7 +165,8 @@ class BluetoothPrinterManager(context: Context) {
             }
         }
 
-        throw PrinterException("CONNECT_FAILED", "Gagal konek ke printer: ${lastError?.message ?: "unknown"}", lastError)
+        throw PrinterException("CONNECT_FAILED",
+            "Printer sudah dipasangkan, tetapi koneksi belum terbuka. Pastikan printer menyala dan tidak sedang terhubung ke aplikasi lain.", lastError)
     }
 
     fun disconnect() {
