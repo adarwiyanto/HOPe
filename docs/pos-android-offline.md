@@ -31,16 +31,13 @@ Pesanan pending tersedia secara global mengikuti schema website. Checkout memval
 2. Sebelum rollout setelah persetujuan, cadangkan database dan direktori upload website. Selesaikan keranjang pesanan WebView dengan reward yang sedang berjalan karena alur lama mungkin sudah mengurangi poin saat reward dipilih. Catat serta rekonsiliasi transaksi pilot yang masih antre bila ada.
 3. Terapkan `db/updates_pos_android_offline.sql` dengan client MariaDB yang mendukung `DELIMITER`. Baseline target adalah MariaDB 11.4 seperti di dump. Akun migrasi memerlukan hak membuat prosedur, trigger, indeks, dan kolom. Migrasi dapat diterapkan ulang. Bila sistem sudah menjalankan migrasi pilot tunai, tabel grant dan operasi yang sama dipertahankan.
 4. Pasang file PHP backend dari patch. Mulai dengan API Android dinonaktifkan. Uji login web, checkout WebView, print bridge, dan tutup kasir. Tombol **Nonaktifkan** menyembunyikan produk dari POS dan etalase, sementara trigger database menolak penghapusan fisik. Produk dapat ditayangkan kembali dari form edit dengan ID yang sama.
-5. Enrol satu tablet staging dan satu akun dengan izin `pos:view` serta `pos:create`. Izin `sales:edit` diperlukan untuk revisi dan retur. Tambahkan konfigurasi berikut pada `config.php` privat.
+5. Aktifkan API di `config.php` privat. Dari **Admin → Perangkat POS Android**, daftarkan UUID tablet dan pilih cabangnya sebagai Owner. Mode **Semua pengguna internal aktif** mengizinkan checkout Android bagi akun internal dengan role aktif. Mode **Pengguna tertentu** memakai pilihan username dari menu dan memeriksa izin `pos:view` serta `pos:create`. Izin `sales:edit` tetap diperlukan untuk revisi dan retur. Entri lama di `config.php` tetap berlaku hingga perangkat disimpan melalui menu admin. Aturan perangkat disimpan di tabel `settings` yang sudah ada.
 
 ```php
 'pos_android' => [
   'enabled' => true,
   'offline_seconds' => 28800,
   'sync_seconds' => 604800,
-  'devices' => [
-    '<uuid-perangkat>' => ['branch_id' => 1, 'user_ids' => [123]],
-  ],
 ],
 ```
 

@@ -221,6 +221,28 @@ try {
 }
 $db->exec("UPDATE products SET show_on_pos=0, show_on_landing=0 WHERE id=11");
 check((int)$db->query("SELECT COUNT(*) FROM sales WHERE product_id=11")->fetchColumn() === 3, 'Soft deletion damaged sales history.');
+$deviceAdmin = '/admin/pos_android.php';
+check(str_contains($web($deviceAdmin), 'Perangkat POS Android'), 'Owner could not open the enrollment menu.');
+$web($deviceAdmin, ['device_id' => $device, 'branch_id' => 1, 'enabled' => 1, 'access' => 'all']);
+check(str_contains($web($deviceAdmin . '?device=' . $device), 'Semua pengguna internal aktif'), 'Owner cannot manage device access.');
+$secondCredentials = array_replace($credentials, ['username' => 'uji-tanpa-hak']);
+$db->exec("UPDATE role_permissions rp JOIN users u ON u.role_id=rp.role_id
+  SET rp.can_create=0 WHERE u.id=2 AND rp.menu_key='pos'");
+$db->exec("UPDATE role_permissions rp JOIN users u ON u.role_id=rp.role_id
+  SET rp.can_edit=0 WHERE u.id=2 AND rp.menu_key='sales'");
+$secondLogin = request('login', $secondCredentials);
+check($secondLogin['cashier_id'] === 2 && !$secondLogin['can_edit_sales'], 'All internal users can check out without sales edit access.');
+$token = $secondLogin['token'];
+request('initial');
+$web($deviceAdmin, ['device_id' => $device, 'branch_id' => 1, 'enabled' => 1, 'access' => 'selected', 'user_ids' => [1]]);
+request('initial', [], 401);
+request('login', $secondCredentials, 403);
+$token = request('login', $credentials)['token'];
+$web($deviceAdmin, ['device_id' => $device, 'branch_id' => 1, 'access' => 'all']);
+request('initial', [], 401);
+check(request('login', $credentials, 403)['error'] === 'DEVICE_NOT_ENROLLED', 'Disabled device fell back to config.');
+$web($deviceAdmin, ['device_id' => $device, 'branch_id' => 1, 'enabled' => 1, 'access' => 'all']);
+$token = request('login', $credentials)['token'];
 $db->exec("UPDATE branches SET is_active=0 WHERE id=1");
 request('delta', ['cursor' => $added['cursor']], 401);
 echo "POS Android offline integration passed (MariaDB dump baseline).\n";

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../core/auth.php';
 require_once __DIR__ . '/../core/permissions.php';
+require_once __DIR__ . '/../core/pos_android_devices.php';
 require_once __DIR__ . '/../core/pos_android_sync.php';
 require_once __DIR__ . '/../core/sales_revision.php';
 require_once __DIR__ . '/../core/pos_daily_report.php';
@@ -17,10 +18,6 @@ function pos_android_require(bool $ok, int $httpStatus, string $code): void {
   if (!$ok) throw new PosAndroidRequestError($code, $httpStatus);
 }
 
-function pos_android_uuid(mixed $value): bool {
-  return is_string($value) && preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/D', $value) === 1;
-}
-
 function pos_android_tls(array $config): bool {
   if (in_array(strtolower((string)($_SERVER['HTTPS'] ?? '')), ['on', '1'], true)) return true;
   $proxy = $config['tls_proxy_ip'] ?? null;
@@ -28,20 +25,16 @@ function pos_android_tls(array $config): bool {
     && ($_SERVER['REMOTE_ADDR'] ?? null) === $proxy && ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? null) === 'https';
 }
 
-function pos_android_enrollment(array $config, string $device): array {
-  $entry = $config['devices'][$device] ?? null;
-  return is_array($entry) ? $entry : [];
-}
-
 function pos_android_authorized(array $entry, int $uid): bool {
-  if (!in_array($uid, (array)($entry['user_ids'] ?? []), true)) return false;
+  $allUsers = ($entry['all_users'] ?? false) === true;
+  if (!$allUsers && !in_array($uid, (array)($entry['user_ids'] ?? []), true)) return false;
   $stmt = db()->prepare("SELECT u.role_id, u.role, r.is_active FROM users u LEFT JOIN roles r ON r.id=u.role_id WHERE u.id=?");
   $stmt->execute([$uid]);
   $user = $stmt->fetch();
   if (!$user) return false;
   $active = $user['role_id'] ? (int)$user['is_active'] === 1
     : (int)(role_by_key(normalize_role_key($user['role']))['is_active'] ?? 0) === 1;
-  return $active && has_menu_access($uid, 'pos', 'view') && has_menu_access($uid, 'pos', 'create');
+  return $active && ($allUsers || (has_menu_access($uid, 'pos', 'view') && has_menu_access($uid, 'pos', 'create')));
 }
 
 function pos_android_login(PDO $db, array $input, array $config): array {
@@ -49,7 +42,7 @@ function pos_android_login(PDO $db, array $input, array $config): array {
   $username = $input['username'] ?? null;
   $password = $input['password'] ?? null;
   pos_android_require(pos_android_uuid($device), 403, 'DEVICE_NOT_ENROLLED');
-  $entry = pos_android_enrollment($config, $device);
+  $entry = pos_android_enrollment($db, $config, $device);
   pos_android_require(is_int($entry['branch_id'] ?? null) && $entry['branch_id'] > 0, 403, 'DEVICE_NOT_ENROLLED');
   pos_android_require(is_string($username) && $username !== '' && strlen($username) <= 150
     && is_string($password) && $password !== '' && strlen($password) <= 256, 422, 'INVALID_CREDENTIALS');
@@ -92,7 +85,7 @@ function pos_android_grant(PDO $db, array $config): array {
     WHERE token_hash=? AND device_id=? AND expires_at>?");
   $query->execute([hash('sha256', $token[1]), $device, time()]);
   $grant = $query->fetch();
-  $entry = pos_android_enrollment($config, $device);
+  $entry = pos_android_enrollment($db, $config, $device);
   pos_android_require($grant && ($entry['branch_id'] ?? null) === (int)$grant['branch_id']
     && hash_equals($grant['password_fingerprint'], hash('sha256', $grant['password_hash']))
     && pos_android_authorized($entry, (int)$grant['user_id']), 401, 'AUTH_REQUIRED');
@@ -304,7 +297,7 @@ function pos_android_sale_change(PDO $db, array $grant, string $action, array $i
 
 try {
   $config = app_config()['pos_android'] ?? [];
-  pos_android_require(($config['enabled'] ?? false) === true && is_array($config['devices'] ?? null)
+  pos_android_require(($config['enabled'] ?? false) === true && is_array($config['devices'] ?? [])
     && is_int($config['offline_seconds'] ?? null) && is_int($config['sync_seconds'] ?? null)
     && $config['offline_seconds'] > 0 && $config['sync_seconds'] > $config['offline_seconds'], 503, 'POS_DISABLED');
   pos_android_require(pos_android_tls($config), 400, 'HTTPS_REQUIRED');
