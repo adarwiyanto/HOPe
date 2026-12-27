@@ -6,6 +6,7 @@ require_once __DIR__ . '/core/security.php';
 require_once __DIR__ . '/core/auth.php';
 require_once __DIR__ . '/core/csrf.php';
 require_once __DIR__ . '/core/customer_auth.php';
+require_once __DIR__ . '/core/registration_recaptcha_log.php';
 
 start_secure_session();
 ensure_landing_order_tables();
@@ -41,6 +42,20 @@ $recaptchaMinScore = 0.5;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   csrf_check();
   $action = $_POST['action'] ?? '';
+
+  if ($action === 'register_recaptcha_error') {
+    $reason = $_POST['reason'] ?? '';
+    if (!in_array($reason, [
+      'browser_script_load_failed', 'browser_script_not_ready',
+      'browser_execute_failed', 'browser_empty_token',
+    ], true)) {
+      http_response_code(400);
+      exit;
+    }
+    log_registration_recaptcha_error('browser', ['reason' => $reason]);
+    http_response_code(204);
+    exit;
+  }
 
   try {
     if ($action === 'login') {
@@ -117,16 +132,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       if (!$birth) throw new Exception('Tanggal lahir tidak valid.');
 
       if ($recaptchaSecretKey === '') {
+        log_registration_recaptcha_error('server', ['reason' => 'missing_secret_key']);
         throw new Exception('reCAPTCHA belum diatur oleh admin.');
       }
-      $recaptchaToken = (string)($_POST['g-recaptcha-response'] ?? '');
+      $recaptchaToken = $_POST['g-recaptcha-response'] ?? '';
       if (!verify_recaptcha_response(
-        $recaptchaToken,
+        is_string($recaptchaToken) ? $recaptchaToken : '',
         $recaptchaSecretKey,
         $_SERVER['REMOTE_ADDR'] ?? '',
         $recaptchaAction,
-        $recaptchaMinScore
+        $recaptchaMinScore,
+        $recaptchaDiagnostic
       )) {
+        log_registration_recaptcha_error('server', $recaptchaDiagnostic);
         throw new Exception('Verifikasi reCAPTCHA gagal.');
       }
 
@@ -248,7 +266,7 @@ $loginBackgroundVideoMime = $loginBackgroundVideoExt === 'webm' ? 'video/webm' :
   </div>
 
   <?php if ($activeTab === 'register' && !empty($recaptchaSiteKey)): ?>
-    <script defer src="https://www.google.com/recaptcha/api.js?render=<?php echo e($recaptchaSiteKey); ?>"></script>
+    <script id="recaptcha-register-script" defer src="https://www.google.com/recaptcha/api.js?render=<?php echo e($recaptchaSiteKey); ?>"></script>
     <script nonce="<?php echo e(csp_nonce()); ?>">
       (function () {
         const form = document.querySelector('.customer-register');
@@ -256,20 +274,48 @@ $loginBackgroundVideoMime = $loginBackgroundVideoExt === 'webm' ? 'video/webm' :
         if (!form || !tokenInput) return;
         const siteKey = '<?php echo e($recaptchaSiteKey); ?>';
         const action = '<?php echo e($recaptchaAction); ?>';
+        let scriptLoadFailed = false;
+        let submitting = false;
+        document.getElementById('recaptcha-register-script').addEventListener('error', function () {
+          scriptLoadFailed = true;
+        });
+
+        function reportFailure(reason) {
+          const body = new URLSearchParams({
+            action: 'register_recaptcha_error',
+            _csrf: form.elements.namedItem('_csrf').value,
+            reason: reason
+          });
+          fetch(form.action, { method: 'POST', body: body, keepalive: true }).catch(function () {});
+        }
 
         form.addEventListener('submit', function (event) {
           event.preventDefault();
+          if (submitting) return;
           if (!window.grecaptcha || typeof window.grecaptcha.ready !== 'function') {
+            reportFailure(scriptLoadFailed ? 'browser_script_load_failed' : 'browser_script_not_ready');
             alert('reCAPTCHA belum siap. Coba lagi.');
             return;
           }
-          window.grecaptcha.ready(function () {
-            window.grecaptcha.execute(siteKey, { action: action }).then(function (token) {
-              tokenInput.value = token || '';
-              form.submit();
-            }).catch(function () {
+          submitting = true;
+          window.grecaptcha.ready(async function () {
+            let token;
+            try {
+              token = await window.grecaptcha.execute(siteKey, { action: action });
+            } catch {
+              submitting = false;
+              reportFailure('browser_execute_failed');
               alert('Verifikasi reCAPTCHA gagal.');
-            });
+              return;
+            }
+            if (!token) {
+              submitting = false;
+              reportFailure('browser_empty_token');
+              alert('Verifikasi reCAPTCHA gagal.');
+              return;
+            }
+            tokenInput.value = token;
+            form.submit();
           });
         });
       })();

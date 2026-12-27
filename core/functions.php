@@ -686,9 +686,12 @@ function verify_recaptcha_response(
   string $secret,
   string $remoteIp = '',
   string $expectedAction = '',
-  float $minScore = 0.5
+  float $minScore = 0.5,
+  ?array &$diagnostic = null
 ): bool {
+  $diagnostic = [];
   if ($token === '' || $secret === '') {
+    $diagnostic['reason'] = $secret === '' ? 'missing_secret_key' : 'missing_token';
     return false;
   }
 
@@ -715,6 +718,8 @@ function verify_recaptcha_response(
       ]);
       $curlResponse = curl_exec($ch);
       $httpCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+      $diagnostic['curl_errno'] = curl_errno($ch);
+      $diagnostic['http_status'] = $httpCode;
       curl_close($ch);
       if ($curlResponse !== false && $httpCode >= 200 && $httpCode < 300) {
         $result = $curlResponse;
@@ -723,6 +728,7 @@ function verify_recaptcha_response(
   }
 
   if ($result === false) {
+    $diagnostic['stream_fallback'] = true;
     $opts = [
       'http' => [
         'method' => 'POST',
@@ -736,16 +742,34 @@ function verify_recaptcha_response(
   }
 
   if ($result === false) {
+    $diagnostic['reason'] = 'siteverify_request_failed';
     return false;
   }
   $data = json_decode($result, true);
+  if (!is_array($data)) {
+    $diagnostic['reason'] = 'invalid_siteverify_response';
+    return false;
+  }
   if (empty($data['success'])) {
+    $diagnostic['reason'] = 'google_rejected';
+    $knownCodes = [
+      'missing-input-secret', 'invalid-input-secret', 'missing-input-response',
+      'invalid-input-response', 'bad-request', 'timeout-or-duplicate',
+    ];
+    $diagnostic['google_error_codes'] = array_values(array_filter(
+      $knownCodes,
+      static fn(string $code): bool => in_array($code, (array)($data['error-codes'] ?? []), true)
+    ));
     return false;
   }
   if ($expectedAction !== '' && (($data['action'] ?? '') !== $expectedAction)) {
+    $diagnostic['reason'] = 'action_mismatch';
     return false;
   }
   if (isset($data['score']) && $minScore > 0 && (float)$data['score'] < $minScore) {
+    $diagnostic['reason'] = 'score_below_minimum';
+    $diagnostic['score'] = (float)$data['score'];
+    $diagnostic['minimum_score'] = $minScore;
     return false;
   }
   return true;

@@ -131,6 +131,7 @@ $isOwner = current_user_is_owner();
           <a href="<?php echo e(base_url('admin/loyalty.php')); ?>">Loyalti Point</a>
           <a href="<?php echo e(base_url('admin/inventory_settings.php')); ?>">Setting Produksi/Inventory</a>
           <?php if ($isOwner): ?>
+            <a href="<?php echo e(base_url('admin/error_logs.php')); ?>">Log Error</a>
             <a href="<?php echo e(base_url('admin/backup.php')); ?>">Backup Database</a>
           <?php endif; ?>
         </div>
