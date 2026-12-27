@@ -84,7 +84,9 @@ $isOwner = current_user_is_owner();
         </button>
         <div class="submenu" id="m-transaksi">
           <a href="<?php echo e(base_url('admin/sales.php')); ?>">Penjualan</a>
-          <a href="<?php echo e(base_url('admin/customers.php')); ?>">Pelanggan</a>
+          <?php if (current_user_is_owner()): ?>
+            <a href="<?php echo e(base_url('admin/customers.php')); ?>">Pelanggan</a>
+          <?php endif; ?>
           <a href="<?php echo e(base_url('admin/purchase_raw_material.php')); ?>">Pembelian Bahan Baku</a>
           <a href="<?php echo e(base_url('admin/suppliers.php')); ?>">Master Supplier</a>
         </div>

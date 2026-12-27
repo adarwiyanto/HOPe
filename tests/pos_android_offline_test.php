@@ -358,6 +358,27 @@ check(str_contains($customer('/customer.php', ['action' => 'confirm_email', 'cod
 check($customer('/customer.php', ['action' => 'confirm_email', 'code' => $code])[0] === 302, 'Valid email code was not accepted.');
 web_login(browser(), 'new@example.test', $password, '/customer.php');
 
+$admin = browser();
+$roleId = $db->query("SELECT id FROM roles WHERE role_key='admin'")->fetchColumn();
+$db->prepare("INSERT INTO users (username,name,role,role_id,password_hash) VALUES ('admin-fixture','Admin Uji','admin',?,?)")
+  ->execute([$roleId, password_hash($password, PASSWORD_DEFAULT)]);
+web_login($admin, 'admin-fixture', $password, '/admin/dashboard.php');
+$owner = browser();
+web_login($owner, 'uji-pos', $password, '/admin/dashboard.php');
+$customerUpdate = ['action' => 'update_customer', 'customer_id' => 1, 'name' => 'Koreksi Uji',
+  'username' => 'koreksi-uji', 'points' => 35];
+$admin('/admin/sales.php');
+foreach ([$admin, $customer] as $nonOwner) {
+  check($nonOwner('/admin/customers.php')[0] === 403, 'Non-owner could open customer list.');
+  check($nonOwner('/admin/customers.php', $customerUpdate)[0] === 403, 'Non-owner could submit customer update directly.');
+}
+check(str_contains($owner('/admin/customers.php')[2], 'Nama Baru') && $owner('/admin/customers.php', $customerUpdate)[0] === 302,
+  'Owner could not save customer correction.');
+check((int)$db->query('SELECT loyalty_points FROM customers WHERE id=1')->fetchColumn() === 35
+  && $db->query('SELECT username FROM customers WHERE id=1')->fetchColumn() === 'koreksi-uji'
+  && $db->query('SELECT name FROM customers WHERE id=1')->fetchColumn() === 'Koreksi Uji', 'Owner correction did not persist.');
+echo "Unified login, shared-email registration, customer profile, SMTP verification and owner permissions passed.\n";
+
 $db->exec("UPDATE branches SET is_active=0 WHERE id=1");
 request('delta', ['cursor' => $added['cursor']], 401);
 echo "POS Android offline integration passed (MariaDB dump baseline).\n";

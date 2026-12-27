@@ -5,41 +5,65 @@ require_once __DIR__ . '/../core/security.php';
 require_once __DIR__ . '/../core/auth.php';
 require_once __DIR__ . '/../core/csrf.php';
 
+require_once __DIR__ . '/../core/customer_profile.php';
+
 start_secure_session();
+if (!current_user_is_owner()) {
+  http_response_code(403);
+  exit('Akses khusus owner.');
+}
 require_admin();
 ensure_landing_order_tables();
+ensure_customer_username_schema();
 
-$me = current_user();
-start_session();
 $err = $_SESSION['customers_err'] ?? '';
 unset($_SESSION['customers_err']);
+$requestedPage = max(1, (int)($_GET['page'] ?? 1));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   csrf_check();
   $action = $_POST['action'] ?? '';
-  if ($action === 'delete_customer') {
-    if (($me['role'] ?? '') !== 'owner') {
-      $_SESSION['customers_err'] = 'Hanya owner yang dapat menghapus pelanggan.';
-    } else {
-      $customerId = (int)($_POST['customer_id'] ?? 0);
-      if ($customerId > 0) {
-        $stmt = db()->prepare("DELETE FROM customers WHERE id = ?");
-        $stmt->execute([$customerId]);
-      }
+  if ($action === 'update_customer') {
+    try {
+      $id = (int)($_POST['customer_id'] ?? 0);
+      $name = trim((string)($_POST['name'] ?? ''));
+      $username = normalize_username((string)($_POST['username'] ?? ''));
+      $points = filter_var($_POST['points'] ?? null, FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => -2147483648, 'max_range' => 2147483647]]);
+      if ($id <= 0 || $points === false) throw new InvalidArgumentException('Data pelanggan atau saldo poin tidak valid.');
+      with_customer_identity_lock(static function (PDO $db) use ($id, $name, $username, $points): void {
+        validate_customer_identity($name, $username, $id);
+        $db->prepare('UPDATE customers SET name=?, username=?, loyalty_points=? WHERE id=?')
+          ->execute([$name, $username, $points, $id]);
+      });
+    } catch (Throwable $error) {
+      $_SESSION['customers_err'] = $error->getMessage();
     }
   }
-  redirect(base_url('admin/customers.php'));
+  if ($action === 'delete_customer') {
+    $customerId = (int)($_POST['customer_id'] ?? 0);
+    if ($customerId > 0) {
+      $stmt = db()->prepare("DELETE FROM customers WHERE id = ?");
+      $stmt->execute([$customerId]);
+    }
+  }
+  redirect(base_url('admin/customers.php?page=' . $requestedPage));
 }
 
+$pageSize = 200;
+$totalCustomers = (int)db()->query('SELECT COUNT(*) FROM customers')->fetchColumn();
+$totalPages = max(1, (int)ceil($totalCustomers / $pageSize));
+$page = min($totalPages, $requestedPage);
+$offset = ($page - 1) * $pageSize;
 $customers = db()->query("
-  SELECT c.id, c.name, c.email, c.phone, c.loyalty_points, c.created_at,
+  SELECT c.id, c.name, c.username, c.email, c.phone, c.loyalty_points, c.created_at,
          MAX(o.created_at) AS last_order_at,
          COUNT(o.id) AS order_count
   FROM customers c
   LEFT JOIN orders o ON o.customer_id = c.id
   GROUP BY c.id
-  ORDER BY last_order_at DESC, c.created_at DESC
-  LIMIT 200
+  ORDER BY last_order_at DESC, c.created_at DESC, c.id DESC
+  LIMIT $pageSize OFFSET $offset
 ")->fetchAll();
 
 $customCss = setting('custom_css', '');
@@ -78,17 +102,15 @@ $customCss = setting('custom_css', '');
               <th>Order</th>
               <th>Order Terakhir</th>
               <th>Terdaftar</th>
-              <?php if (($me['role'] ?? '') === 'owner'): ?>
-                <th>Aksi</th>
-              <?php endif; ?>
+              <th>Aksi</th>
             </tr>
           </thead>
           <tbody>
             <?php if (empty($customers)): ?>
-              <tr><td colspan="<?php echo ($me['role'] ?? '') === 'owner' ? '7' : '6'; ?>">Belum ada data pelanggan.</td></tr>
+              <tr><td colspan="7">Belum ada data pelanggan.</td></tr>
             <?php else: ?>
               <?php foreach ($customers as $c): ?>
-                <?php $contact = $c['phone'] ?: $c['email']; ?>
+                <?php $contact = $c['phone'] ?: ($c['email'] ?: '-'); ?>
                 <tr>
                   <td><?php echo e($c['name']); ?></td>
                   <td><?php echo e($contact); ?></td>
@@ -96,21 +118,35 @@ $customCss = setting('custom_css', '');
                   <td><?php echo e((string)$c['order_count']); ?></td>
                   <td><?php echo e($c['last_order_at'] ?? '-'); ?></td>
                   <td><?php echo e($c['created_at']); ?></td>
-                  <?php if (($me['role'] ?? '') === 'owner'): ?>
-                    <td>
-                      <form method="post" data-confirm="Hapus pelanggan ini?">
-                        <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
-                        <input type="hidden" name="action" value="delete_customer">
-                        <input type="hidden" name="customer_id" value="<?php echo e((string)$c['id']); ?>">
-                        <button class="btn btn-ghost" type="submit">Hapus</button>
-                      </form>
-                    </td>
-                  <?php endif; ?>
+                  <td>
+                    <form method="post">
+                      <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
+                      <input type="hidden" name="action" value="update_customer">
+                      <input type="hidden" name="customer_id" value="<?php echo e((string)$c['id']); ?>">
+                      <label>Nama <input name="name" maxlength="160" value="<?php echo e($c['name']); ?>" required></label>
+                      <label>Username <input name="username" maxlength="50" value="<?php echo e((string)$c['username']); ?>" required></label>
+                      <label>Saldo poin <input type="number" name="points" value="<?php echo e((string)$c['loyalty_points']); ?>" required></label>
+                      <button class="btn" type="submit">Simpan</button>
+                    </form>
+                    <form method="post" data-confirm="Hapus pelanggan ini?">
+                      <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
+                      <input type="hidden" name="action" value="delete_customer">
+                      <input type="hidden" name="customer_id" value="<?php echo e((string)$c['id']); ?>">
+                      <button class="btn btn-ghost" type="submit">Hapus</button>
+                    </form>
+                  </td>
                 </tr>
               <?php endforeach; ?>
             <?php endif; ?>
           </tbody>
         </table>
+        <?php if ($totalPages > 1): ?>
+          <nav aria-label="Halaman pelanggan">
+            <?php if ($page > 1): ?><a class="btn" href="?page=<?php echo $page - 1; ?>">Sebelumnya</a><?php endif; ?>
+            <span>Halaman <?php echo $page; ?> / <?php echo $totalPages; ?></span>
+            <?php if ($page < $totalPages): ?><a class="btn" href="?page=<?php echo $page + 1; ?>">Berikutnya</a><?php endif; ?>
+          </nav>
+        <?php endif; ?>
       </div>
     </div>
   </div>
