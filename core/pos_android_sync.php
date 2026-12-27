@@ -101,6 +101,9 @@ function pos_android_sync(PDO $db, int $branchId, ?int $cursor): array {
     if ($cursor === null || isset($sections['categories'])) {
       $result['categories'] = $db->query("SELECT * FROM product_categories ORDER BY id")->fetchAll();
     }
+    $result['opname_products'] = $db->query("SELECT id, name, base_unit FROM products
+      WHERE track_stock=1 AND product_type IN ('raw_material','finished_good') AND pos_deactivated_at IS NULL
+      ORDER BY name, id")->fetchAll();
     if ($cursor === null || isset($sections['stock'])) {
       $stock = $db->prepare("SELECT product_id, SUM(qty_in-qty_out) AS base_qty FROM stock_ledger
         WHERE branch_id=? GROUP BY product_id ORDER BY product_id");

@@ -88,6 +88,11 @@ internal class DeviceGrant(context: Context) {
             .putString("token:$suffix", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
     }
 
+    fun clearToken(scope: CheckoutScope) = synchronized(lock) {
+        val suffix = "${scope.branchId}:${scope.cashierId}"
+        prefs.edit().remove("iv:$suffix").remove("token:$suffix").apply()
+    }
+
     fun token(scope: CheckoutScope): String? = synchronized(lock) {
         val suffix = "${scope.branchId}:${scope.cashierId}"
         val value = prefs.getString("token:$suffix", null) ?: return@synchronized null
@@ -191,6 +196,85 @@ internal class PosApi(private val device: DeviceGrant) {
     }
 }
 
+private suspend fun pushSales(repository: PosRepository, scope: CheckoutScope, api: PosApi, token: String): Boolean {
+    val dao = repository.dao
+    for (entry in dao.pending(scope.cashierId, scope.branchId)) {
+        val sale = checkNotNull(dao.sale(entry.saleId))
+        val (status, response) = api.post("checkout", entry.body, token)
+        when {
+            status == 200 -> {
+                val code = response.optString("transaction_code")
+                if (response.optString("sale_id") != entry.saleId || code.isBlank()) return false
+                repository.acknowledge(sale, code)
+            }
+            status == 401 -> { repository.requireRenewal(scope); return false }
+            status in 400..499 && status != 429 -> dao.recordSync(entry.saleId, "CONFLICT", response.optString("error", "HTTP $status"))
+            else -> return false
+        }
+    }
+    for (change in dao.pendingChanges(scope.cashierId, scope.branchId)) {
+        val (status, result) = api.post(change.action, change.body, token)
+        when {
+            status == 200 -> {
+                val code = result.optString("transaction_code")
+                if (result.optString("operation_id") != change.id || code.isBlank()) return false
+                repository.acknowledge(checkNotNull(dao.sale(change.saleId)), code, change)
+            }
+            status == 401 -> { repository.requireRenewal(scope); return false }
+            status in 400..499 && status != 429 -> dao.recordChange(change.id, "CONFLICT", result.optString("error", "HTTP $status"))
+            else -> return false
+        }
+    }
+    return true
+}
+
+internal suspend fun closingReport(repository: PosRepository, grant: DeviceGrant): JSONObject = syncLock.withLock {
+    val dao = repository.dao
+    val scope = dao.scope() ?: error("Masuk sebagai kasir terlebih dahulu.")
+    repository.requireEmptyCart()
+    val token = grant.token(scope) ?: error("Masuk ulang sebelum tutup kasir.")
+    val api = PosApi(grant)
+    val date = LocalDate.now(wib).toString()
+    dao.retryQrisProofConflicts(scope.cashierId, scope.branchId)
+    do {
+        check(pushSales(repository, scope, api, token)) {
+            "Sinkronisasi transaksi gagal. Periksa koneksi atau masuk ulang."
+        }
+    } while (dao.pending(scope.cashierId, scope.branchId).isNotEmpty() ||
+        dao.pendingChanges(scope.cashierId, scope.branchId).isNotEmpty())
+    check(!dao.hasUnconfirmedSales(scope.cashierId, scope.branchId)) {
+        "Ada transaksi atau koreksi yang belum diterima website. Periksa Riwayat Transaksi."
+    }
+    val (status, report) = api.post("report", JSONObject().put("date", date).toString(), token)
+    if (status == 401) repository.requireRenewal(scope)
+    check(status == 200 && report.optString("date") == date) { "Rekap website belum dapat dimuat." }
+    repository.applyReport(scope.branchId, report)
+    report
+}
+
+internal suspend fun signOut(repository: PosRepository, grant: DeviceGrant) = syncLock.withLock {
+    val scope = repository.dao.scope()
+    repository.signOut()
+    if (scope != null) grant.clearToken(scope)
+}
+
+private suspend fun pushOpname(dao: PosDao, scope: CheckoutScope, api: PosApi, token: String): Boolean {
+    val key = scope.opnameKey()
+    val record = dao.section(key)?.let { JSONObject(it.json) } ?: return true
+    if (record.optString("status") != "PENDING") return true
+    val payload = record.getString("payload")
+    val (status, response) = api.post("stock_opname", payload, token)
+    if (status == 200 && response.optString("report_id") == JSONObject(payload).getString("report_id")) {
+        dao.saveSection(SyncSection(key, record.put("status", "SYNCED").toString()))
+        return true
+    }
+    if (status == 422 || (status == 409 && response.optString("error") == "PRODUCT_POLICY_CONFLICT")) {
+        dao.saveSection(SyncSection(key, record.put("status", "REJECTED").toString()))
+        return true
+    }
+    return false
+}
+
 class PosSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = syncLock.withLock {
         try {
@@ -218,32 +302,8 @@ class PosSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineW
         val api = PosApi(grant)
         val days = mutableSetOf(LocalDate.now(wib).toString())
         dao.retryQrisProofConflicts(scope.cashierId, scope.branchId)
-        for (entry in dao.pending(scope.cashierId, scope.branchId)) {
-            val sale = checkNotNull(dao.sale(entry.saleId))
-            val (status, response) = api.post("checkout", entry.body, token)
-            when {
-                status == 200 -> {
-                    val code = response.optString("transaction_code")
-                    if (response.optString("sale_id") != entry.saleId || code.isBlank()) return Result.retry()
-                    repository.acknowledge(sale, code)
-                }
-                status == 401 -> { repository.requireRenewal(scope); return Result.success() }
-                status in 400..499 && status != 429 -> dao.recordSync(entry.saleId, "CONFLICT", response.optString("error", "HTTP $status"))
-                else -> return Result.retry()
-            }
-        }
-        for (change in dao.pendingChanges(scope.cashierId, scope.branchId)) {
-            val (status, result) = api.post(change.action, change.body, token)
-            when {
-                status == 200 -> {
-                    val code = result.optString("transaction_code")
-                    if (result.optString("operation_id") != change.id || code.isBlank()) return Result.retry()
-                    repository.acknowledge(checkNotNull(dao.sale(change.saleId)), code, change)
-                }
-                status == 401 -> { repository.requireRenewal(scope); return Result.success() }
-                status in 400..499 && status != 429 -> dao.recordChange(change.id, "CONFLICT", result.optString("error", "HTTP $status"))
-                else -> return Result.retry()
-            }
+        if (!pushSales(repository, scope, api, token)) {
+            return if (dao.scope() != scope) Result.success() else Result.retry()
         }
 
         val cursor = dao.section("cursor")?.json?.toLongOrNull()
@@ -281,10 +341,11 @@ class PosSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineW
         }
 
         val imagesReady = api.cacheImages(applicationContext, dao)
+        val opnameReady = pushOpname(dao, scope, api, token)
         val drained = dao.pending(scope.cashierId, scope.branchId).isEmpty()
             && dao.pendingChanges(scope.cashierId, scope.branchId).isEmpty()
             && dao.reportDates("needs_report:${scope.branchId}:%").isEmpty()
-        return if (imagesReady && drained) Result.success() else Result.retry()
+        return if (imagesReady && drained && opnameReady) Result.success() else Result.retry()
     }
 
     companion object {

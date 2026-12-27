@@ -25,13 +25,14 @@ foreach ($folder in 'core','config','api','lib','pos','assets') {
 New-Item -ItemType Directory -Path (Join-Path $site 'admin') | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $site 'install') | Out-Null
 Copy-Item -LiteralPath (Join-Path $repo 'install/index.php') -Destination (Join-Path $site 'install/index.php')
-foreach ($file in 'pos_android.php','partials_sidebar.php','customers.php','sales.php','dashboard.php') {
+foreach ($file in 'pos_android.php','pos_daily_report.php','stock_opname.php','partials_sidebar.php','customers.php','sales.php','dashboard.php') {
     Copy-Item -LiteralPath (Join-Path $repo "admin/$file") -Destination (Join-Path $site 'admin')
 }
 foreach ($file in 'download.php','adm.php','auth.php','customer.php','invite.php','profile.php') {
     Copy-Item -LiteralPath (Join-Path $repo $file) -Destination $site
 }
 Copy-Item -LiteralPath (Join-Path $repo 'db/updates_pos_android_offline.sql') -Destination $fixture
+Copy-Item -LiteralPath (Join-Path $repo 'db/updates_pos_stock_opname_reports.sql') -Destination $fixture
 
 $phpDir = Split-Path -Parent $Php
 $ini = Join-Path $fixture 'php.ini'
@@ -136,7 +137,7 @@ try {
 
     & $client @dbOptions -e 'CREATE DATABASE hope_pos_offline_test'
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the fixture database.' }
-    foreach ($file in 'baseline.sql','updates_pos_android_offline.sql','updates_pos_android_offline.sql') {
+    foreach ($file in 'baseline.sql','updates_pos_android_offline.sql','updates_pos_android_offline.sql','updates_pos_stock_opname_reports.sql') {
         $source = (Join-Path $fixture $file).Replace('\','/')
         & $client @dbOptions hope_pos_offline_test -e "source $source"
         if ($LASTEXITCODE -ne 0) { throw "Failed to apply fixture SQL $file" }

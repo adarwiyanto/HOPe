@@ -55,7 +55,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-internal enum class Page { SALE, CART, PRODUCTS, HISTORY, REPORT, SETTINGS }
+internal enum class Page { SALE, CART, PRODUCTS, HISTORY, OPNAME, REPORT, CLOSE, SETTINGS }
 
 private val Red = Color(0xFFE32612)
 private val Navy = Color(0xFF0E2544)
@@ -130,16 +130,16 @@ private data class Nav(val label: String, val icon: Mark, val page: Page?)
 private val SideLinks = listOf(
     Nav("Kasir", Mark.Cart, Page.SALE), Nav("Pesanan Online", Mark.Bag, null),
     Nav("Riwayat Transaksi", Mark.Clock, Page.HISTORY), Nav("Produk", Mark.Box, Page.PRODUCTS),
-    Nav("Stok", Mark.Stock, null), Nav("Laporan", Mark.Chart, Page.REPORT),
-    Nav("Tutup Kasir", Mark.Till, null), Nav("Pengaturan", Mark.Settings, Page.SETTINGS),
+    Nav("Stok Opname", Mark.Stock, Page.OPNAME), Nav("Laporan", Mark.Chart, Page.REPORT),
+    Nav("Tutup Kasir", Mark.Till, Page.CLOSE), Nav("Pengaturan", Mark.Settings, Page.SETTINGS),
 )
 private val BottomLinks = listOf(
     Nav("Kasir", Mark.Home, Page.SALE), Nav("Produk", Mark.Grid, Page.PRODUCTS),
-    Nav("Stok", Mark.Box, null), Nav("Laporan", Mark.Chart, Page.REPORT), Nav("Pengaturan", Mark.Settings, Page.SETTINGS),
+    Nav("Stok Opname", Mark.Box, Page.OPNAME), Nav("Laporan", Mark.Chart, Page.REPORT), Nav("Pengaturan", Mark.Settings, Page.SETTINGS),
 )
 
 @Composable
-internal fun Sidebar(page: Page, operator: CheckoutScope?, navigate: (Page) -> Unit) {
+internal fun Sidebar(page: Page, operator: CheckoutScope?, logout: () -> Unit, navigate: (Page) -> Unit) {
     Column(Modifier.width(174.dp).fillMaxHeight()
         .background(Brush.verticalGradient(listOf(Color(0xFFD92814), Color(0xFFAF1B0C)))).padding(9.dp)) {
         Image(painterResource(R.drawable.hope_logo), "HOPe Noodles",
@@ -167,7 +167,8 @@ internal fun Sidebar(page: Page, operator: CheckoutScope?, navigate: (Page) -> U
             }
         }
         operator?.let {
-            Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = .14f), RoundedCornerShape(13.dp)).padding(9.dp),
+            OperatorMenu(false, logout, {}) { open ->
+            Row(Modifier.fillMaxWidth().background(Color.White.copy(alpha = .14f), RoundedCornerShape(13.dp)).clickable(onClick = open).padding(9.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PosIcon(Mark.Person, Color.White, Modifier.size(24.dp))
                 Column {
@@ -175,6 +176,20 @@ internal fun Sidebar(page: Page, operator: CheckoutScope?, navigate: (Page) -> U
                     Text(it.branchName, color = Color.White, fontSize = 11.sp, maxLines = 1)
                 }
             }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OperatorMenu(showClose: Boolean, logout: () -> Unit, close: () -> Unit,
+                         content: @Composable (() -> Unit) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        content { expanded = true }
+        DropdownMenu(expanded, { expanded = false }) {
+            if (showClose) DropdownMenuItem(text = { Text("Tutup Kasir") }, onClick = { expanded = false; close() })
+            DropdownMenuItem(text = { Text("Keluar") }, onClick = { expanded = false; logout() })
         }
     }
 }
@@ -194,7 +209,8 @@ internal fun PosBottomBar(page: Page, navigate: (Page) -> Unit) {
 }
 
 @Composable
-internal fun Header(operator: CheckoutScope?, outbox: List<SaleOutbox>, tablet: Boolean, now: ZonedDateTime, online: Boolean, synced: Boolean, pendingChanges: Int) {
+internal fun Header(operator: CheckoutScope?, outbox: List<SaleOutbox>, tablet: Boolean, now: ZonedDateTime, online: Boolean, synced: Boolean, pendingChanges: Int,
+                    logout: () -> Unit, close: () -> Unit) {
     val pending = outbox.count { it.state == "PENDING" } + pendingChanges
     val conflicts = outbox.count { it.state == "CONFLICT" }
     val auth = operator != null && operator.validUntilMillis <= now.toInstant().toEpochMilli()
@@ -224,8 +240,10 @@ internal fun Header(operator: CheckoutScope?, outbox: List<SaleOutbox>, tablet: 
             Column(Modifier.weight(1f)) {
                 Text("HOPe POS", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Black, maxLines = 1)
                 operator?.let {
-                    Text("${it.cashierName}  |  ${it.branchName}", color = Color.White, fontSize = 11.sp,
+                    OperatorMenu(true, logout, close) { open ->
+                    Text("${it.cashierName}  |  ${it.branchName}", Modifier.clickable(onClick = open), color = Color.White, fontSize = 11.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

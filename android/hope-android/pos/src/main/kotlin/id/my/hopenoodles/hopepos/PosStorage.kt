@@ -82,6 +82,8 @@ internal data class PendingDraft(@PrimaryKey val key: Int = 0, val id: String)
 @Entity
 internal data class SyncSection(@PrimaryKey val name: String, val json: String)
 
+internal fun CheckoutScope.opnameKey() = "opname:$branchId:$cashierId"
+
 @Entity
 internal data class DraftOrder(
     @PrimaryKey val key: Int = 0, val orderId: Long, val label: String, val version: String, val points: Int,
@@ -163,6 +165,11 @@ internal interface PosDao {
     @Query("SELECT * FROM SaleChange ORDER BY rowid") fun changesFlow(): Flow<List<SaleChange>>
     @Query("SELECT * FROM SalePrint") fun printFlow(): Flow<List<SalePrint>>
     @Query("SELECT * FROM CheckoutScope LIMIT 1") suspend fun scope(): CheckoutScope?
+    @Query("DELETE FROM CheckoutScope") suspend fun clearScope()
+    @Query("""SELECT EXISTS(SELECT 1 FROM SaleOutbox o JOIN LocalSale s ON s.id=o.saleId
+        WHERE s.cashierId=:user AND s.branchId=:branch AND o.state!='ACKED')
+        OR EXISTS(SELECT 1 FROM SaleChange WHERE userId=:user AND branchId=:branch AND state!='ACKED')""")
+    suspend fun hasUnconfirmedSales(user: Long, branch: Long): Boolean
     @Query("SELECT * FROM CatalogProduct WHERE id=:id") suspend fun product(id: Long): CatalogProduct?
     @Query("SELECT * FROM DraftLine WHERE productId=:id") suspend fun draftLine(id: Long): DraftLine?
     @Query("SELECT * FROM PendingDraft LIMIT 1") suspend fun draftId(): PendingDraft?
@@ -200,7 +207,7 @@ internal interface PosDao {
     suspend fun activeChanges(id: String): Int
     @Query("DELETE FROM CatalogProduct") suspend fun clearCatalog()
     @Query("DELETE FROM CatalogProduct WHERE id IN (:ids)") suspend fun removeProducts(ids: List<Long>)
-    @Query("DELETE FROM SyncSection WHERE name IN ('categories','bom','stock','loyalty','orders','policy','cursor','last_sync')")
+    @Query("DELETE FROM SyncSection WHERE name IN ('categories','bom','stock','opname_products','loyalty','orders','policy','cursor','last_sync')")
     suspend fun clearSections()
     @Query("SELECT json FROM SyncSection WHERE name LIKE :prefix ORDER BY name LIMIT 50")
     suspend fun reportDates(prefix: String): List<String>
@@ -292,6 +299,27 @@ internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { ge
 internal class PosRepository(private val db: PosDatabase) {
     val dao = db.dao()
 
+    suspend fun requireEmptyCart() {
+        check(dao.draftSize() == 0 && dao.draftOrder() == null && dao.draftRewards().isEmpty()) {
+            "Selesaikan atau kosongkan keranjang sebelum keluar."
+        }
+    }
+
+    suspend fun signOut() = db.withTransaction {
+        requireEmptyCart()
+        clearDraft()
+        dao.clearScope()
+    }
+
+    suspend fun queueOpname(scope: CheckoutScope, payload: JSONObject) = db.withTransaction {
+        check(dao.scope() == scope) { "Sesi kasir sudah berubah." }
+        val key = scope.opnameKey()
+        val previous = dao.section(key)?.let { JSONObject(it.json) }
+        check(previous?.optString("status") != "PENDING") { "Sinkronkan laporan sebelumnya terlebih dahulu." }
+        val record = JSONObject().put("status", "PENDING").put("payload", payload.toString())
+        dao.saveSection(SyncSection(key, record.toString()))
+    }
+
     suspend fun requireRenewal(scope: CheckoutScope) = db.withTransaction {
         if (scope == dao.scope()) {
             dao.revokeScope(scope.validUntilMillis)
@@ -325,7 +353,7 @@ internal class PosRepository(private val db: PosDatabase) {
                 row.getString("policy_version"), row.toString())
         }
         dao.saveCatalog(products)
-        for (name in listOf("categories", "bom", "stock", "loyalty", "orders", "policy")) {
+        for (name in listOf("categories", "bom", "stock", "opname_products", "loyalty", "orders", "policy")) {
             if (data.has(name)) dao.saveSection(SyncSection(name, data.get(name).toString()))
         }
         data.optJSONArray("report_days")?.let { days ->

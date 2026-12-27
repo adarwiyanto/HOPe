@@ -51,6 +51,18 @@ $sql .= " ORDER BY h.id DESC LIMIT 200";
 $stmt = db()->prepare($sql);
 $stmt->execute($params);
 $rows = $stmt->fetchAll();
+$posReports = [];
+$posReportsUnavailable = false;
+try {
+  $stmt = db()->prepare('SELECT r.counted_at, r.items_json, r.note, u.name AS cashier_name
+    FROM pos_stock_opname_reports r LEFT JOIN users u ON u.id=r.user_id
+    WHERE r.branch_id=? ORDER BY r.counted_at DESC, r.report_id DESC LIMIT 200');
+  $stmt->execute([$branchId]);
+  $posReports = $stmt->fetchAll();
+} catch (PDOException $error) {
+  error_log('POS stock opname reports: ' . $error->getCode());
+  $posReportsUnavailable = true;
+}
 $customCss = setting('custom_css', '');
 
 function opname_status_badge(string $status): string {
@@ -83,6 +95,25 @@ function opname_status_badge(string $status): string {
   <div class="row" style="align-self:end"><button class="btn" type="submit">Filter</button></div>
   <div class="row" style="align-self:end"><a class="btn" href="<?php echo e(base_url('admin/stock_opname_form.php?branch_id=' . $branchId)); ?>">Buat Draft Opname</a></div>
 </form>
+</div>
+<div class="card">
+  <h3>Laporan Stok Opname POS</h3>
+  <?php if ($posReportsUnavailable): ?><p>Laporan POS belum dapat dimuat.</p><?php endif; ?>
+  <?php if (!$posReportsUnavailable && !$posReports): ?><p>Belum ada laporan POS yang tersinkron untuk cabang ini.</p><?php endif; ?>
+  <?php foreach ($posReports as $report): ?>
+    <details>
+      <summary><?php echo e($report['counted_at'] . ' WIB · ' . ($report['cashier_name'] ?? 'Kasir')); ?></summary>
+      <?php if ($report['note'] !== ''): ?><p><?php echo e($report['note']); ?></p><?php endif; ?>
+      <table class="table">
+        <thead><tr><th>Barang</th><th>Jumlah fisik</th><th>Satuan</th></tr></thead>
+        <tbody>
+          <?php foreach ((json_decode($report['items_json'], true) ?: []) as $item): ?>
+            <tr><td><?php echo e($item['name']); ?></td><td><?php echo e($item['qty']); ?></td><td><?php echo e((string)$item['unit']); ?></td></tr>
+          <?php endforeach; ?>
+        </tbody>
+      </table>
+    </details>
+  <?php endforeach; ?>
 </div>
 <div class="card"><table class="table"><thead><tr><th>No Opname</th><th>Tanggal</th><th>Cabang</th><th>Petugas</th><th>Ringkasan</th><th>Status</th><th>Aksi</th></tr></thead><tbody>
 <?php if(empty($rows)): ?><tr><td colspan="7" style="text-align:center;color:#94a3b8">Belum ada data.</td></tr><?php else: foreach($rows as $r): ?>

@@ -42,6 +42,7 @@ data class ReceiptPayload(
             require(documentType == "receipt" || documentType == "sales_report") { "Tipe dokumen tidak valid" }
 
             val itemsArray = obj.optJSONArray("items") ?: JSONArray()
+            val reportMinor = documentType == "sales_report" && obj.has("total_minor")
             val items = mutableListOf<ReceiptItem>()
             for (i in 0 until itemsArray.length()) {
                 val child = itemsArray.optJSONObject(i) ?: continue
@@ -49,7 +50,7 @@ data class ReceiptPayload(
                     name = child.optString("name", "").trim(),
                     qty = child.optDouble("qty", 0.0),
                     price = child.optLong("price", 0L),
-                    subtotal = child.optLong("subtotal", 0L),
+                    subtotal = child.optLong(if (reportMinor) "subtotal_minor" else "subtotal", 0L),
                 )
             }
             if (documentType == "receipt" && items.isEmpty()) throw IllegalArgumentException("Item receipt kosong")
@@ -76,7 +77,7 @@ data class ReceiptPayload(
                 footer = obj.optString("footer", "").trim(),
                 logoUrl = obj.optString("logo_url", "").trim(),
                 paymentMethod = obj.optString("payment_method", "").trim(),
-                total = obj.optLong("total", 0L),
+                total = obj.optLong(if (reportMinor) "total_minor" else "total", 0L),
                 bayar = obj.optLong("bayar", 0L),
                 kembalian = obj.optLong("kembalian", 0L),
                 paperWidth = obj.optInt("paper_width", 58),
@@ -85,6 +86,7 @@ data class ReceiptPayload(
                 reportTitle = obj.optString("report_title", "REKAP PENJUALAN HARIAN"),
                 periodLabel = obj.optString("period_label"),
                 summaryLines = summaryLines,
+                minorUnits = reportMinor,
             )
         }
     }

@@ -314,6 +314,7 @@ try {
     'revise', 'return' => pos_android_sale_change(db(), $grant, $action, $input, $raw),
     'reconcile_sales' => pos_android_reconcile_sales(db(), (int)$grant['branch_id'], $input),
     'report' => pos_android_report(db(), (int)$grant['branch_id'], $input),
+    'stock_opname' => pos_android_stock_opname(db(), $grant, $input, $raw),
     default => throw new PosAndroidRequestError('UNKNOWN_ACTION', 404),
   };
   echo pos_android_json($result);
@@ -338,6 +339,47 @@ try {
   error_log('POS Android API error: ' . get_class($error) . ' at ' . basename($error->getFile()) . ':' . $error->getLine());
   http_response_code(500);
   echo '{"error":"SERVER_ERROR"}';
+}
+
+function pos_android_stock_opname(PDO $db, array $grant, array $input, string $raw): array {
+  $id = $input['report_id'] ?? null;
+  $items = $input['items'] ?? null;
+  $note = $input['note'] ?? '';
+  $day = $input['counted_at'] ?? null;
+  $timezone = new DateTimeZone('Asia/Jakarta');
+  $countedAt = is_string($day) ? DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $day, $timezone) : false;
+  pos_android_require(pos_android_uuid($id) && is_string($note) && strlen($note) <= 500
+    && $countedAt && $countedAt->format('Y-m-d H:i:s') === $day
+    && $countedAt->getTimestamp() <= time() + 300
+    && is_array($items) && array_is_list($items) && count($items) >= 1 && count($items) <= 500, 422, 'INVALID_OPNAME');
+
+  $find = $db->prepare('SELECT branch_id, user_id, payload_hash FROM pos_stock_opname_reports WHERE report_id=?');
+  $hash = hash('sha256', $raw);
+  $find->execute([$id]);
+  if (!$find->fetch()) {
+    $product = $db->prepare("SELECT name, base_unit FROM products WHERE id=? AND track_stock=1
+      AND product_type IN ('raw_material','finished_good') AND pos_deactivated_at IS NULL");
+    $snapshot = [];
+    foreach ($items as $item) {
+      $productId = $item['product_id'] ?? null;
+      $qty = $item['qty'] ?? null;
+      pos_android_require(is_int($productId) && $productId > 0 && !isset($snapshot[$productId])
+        && is_string($qty) && preg_match('/^\d{1,8}(?:\.\d{1,3})?$/D', $qty) === 1, 422, 'INVALID_OPNAME_ITEM');
+      $product->execute([$productId]);
+      $row = $product->fetch();
+      pos_android_require((bool)$row, 409, 'PRODUCT_POLICY_CONFLICT');
+      $snapshot[$productId] = ['product_id' => $productId, 'qty' => $qty, 'name' => $row['name'], 'unit' => $row['base_unit']];
+    }
+    $insert = $db->prepare('INSERT INTO pos_stock_opname_reports
+      (report_id, branch_id, user_id, counted_at, payload_hash, items_json, note) VALUES (?,?,?,?,?,?,?)
+      ON DUPLICATE KEY UPDATE report_id=report_id');
+    $insert->execute([$id, $grant['branch_id'], $grant['user_id'], $day, $hash, pos_android_json(array_values($snapshot)), $note]);
+  }
+  $find->execute([$id]);
+  $saved = $find->fetch();
+  pos_android_require($saved && (int)$saved['branch_id'] === (int)$grant['branch_id']
+    && (int)$saved['user_id'] === (int)$grant['user_id'] && hash_equals($saved['payload_hash'], $hash), 409, 'OPNAME_ID_CONFLICT');
+  return ['report_id' => $id];
 }
 
 function pos_android_report(PDO $db, int $branchId, array $input): array {

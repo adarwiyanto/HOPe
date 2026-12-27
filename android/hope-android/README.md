@@ -31,6 +31,10 @@ HOPe Launcher 1.1 memakai `versionCode=2`. Perbarui in-place dengan signer yang 
 4. Pesanan online dapat dimuat dari snapshot pending. Produk mengikuti harga katalog POS yang dilihat sebelum bayar. Website memeriksa versi pesanan saat pengiriman. Pilih reward dari keranjang pesanan. Poin diperiksa kembali oleh website ketika transaksi diposting.
 5. Periksa **Riwayat** untuk konflik dan status koreksi. Transaksi tersinkron yang dihapus atau diretur di website dibersihkan dari riwayat lokal saat sinkronisasi. Revisi jumlah dan retur hanya tersedia untuk transaksi tersinkron dan akun yang punya izin penjualan. Rekap per tanggal WIB menampilkan transaksi perangkat serta angka website yang terakhir diterima.
 6. Untuk printer, pasangkan via pengaturan Android, beri izin Bluetooth, lalu pilih printer dan mode pemotong dari **Pengaturan** POS. Periksa struk fisik jika status pengiriman cetak tidak pasti.
+7. **Stok Opname** dapat diisi sesuai kebutuhan. Laporan yang tersimpan di perangkat menunggu sinkronisasi bila jaringan putus. Web menampilkannya di **Stok → Stok Opname → Laporan Stok Opname POS** tanpa membukukan perubahan saldo.
+8. **Tutup Kasir** mengirim antrean transaksi dan koreksi kasir, lalu menampilkan rekap cabang hari ini (WIB) dari website. Pilih **Cetak & Keluar** untuk mencetak dan mengakhiri sesi. Web menampilkan rekap per cabang dan tanggal di **Transaksi & Pembayaran → Rekap Harian POS**. Untuk mengakhiri sesi tanpa mencetak, pilih nama kasir lalu **Keluar**.
+
+Terapkan `db/updates_pos_stock_opname_reports.sql` pada database website bersama pembaruan API sebelum mendistribusikan POS yang baru.
 
 ## Regression test
 

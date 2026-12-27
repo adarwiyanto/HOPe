@@ -86,7 +86,7 @@ object EscPosFormatter {
         if (payload.items.isEmpty()) writeReportWrapped(out, "Belum ada produk terjual.")
         payload.items.forEach { item ->
             writeReportWrapped(out, item.name)
-            out.write(text(twoColumn("${trimDouble(item.qty)} item", "Rp ${money(item.subtotal)}")))
+            out.write(text(twoColumn("${trimDouble(item.qty)} item", "Rp ${money(item.subtotal, payload.minorUnits)}")))
             out.write(newLine())
         }
         divider(out)

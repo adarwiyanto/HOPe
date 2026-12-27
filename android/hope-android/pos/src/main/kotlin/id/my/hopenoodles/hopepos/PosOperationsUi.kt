@@ -14,12 +14,116 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.my.hopenoodles.hopepos.data.model.ReceiptPayload
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
 
 internal fun SyncSection?.rows(): List<JSONObject> = this?.let { JSONArray(it.json).objects() }.orEmpty()
+
+@Composable
+internal fun ClosingReport(receipt: ReceiptPayload?, busy: Boolean, modifier: Modifier,
+                           refresh: () -> Unit, print: () -> Unit) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Tutup Kasir", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (receipt == null) {
+            Text(if (busy) "Menyinkronkan transaksi dan mengambil rekap website…" else "Sinkronkan transaksi untuk memuat rekap hari ini.")
+            if (!busy) Button(onClick = refresh) { Text("Sinkronkan & Tampilkan Rekap") }
+        } else {
+            Text("${receipt.storeSubtitle} • ${receipt.periodLabel}")
+            for (line in receipt.summaryLines) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(line.label, fontWeight = if (line.emphasis) FontWeight.Bold else FontWeight.Normal)
+                    Text(line.value, fontWeight = if (line.emphasis) FontWeight.Bold else FontWeight.Normal)
+                }
+            }
+            if (receipt.items.isNotEmpty()) {
+                HorizontalDivider()
+                Text("Produk terjual", fontWeight = FontWeight.Bold)
+                for (item in receipt.items) Text("${item.name} · ${item.qty.toBigDecimal().stripTrailingZeros().toPlainString()} · ${rupiah(item.subtotal)}")
+            }
+            Button(onClick = print, enabled = !busy) { Text("Cetak & Keluar") }
+            TextButton(onClick = refresh, enabled = !busy) { Text("Perbarui Rekap") }
+        }
+    }
+}
+
+@Composable
+internal fun StockOpname(scope: CheckoutScope, dao: PosDao, modifier: Modifier,
+                         save: (JSONObject) -> Unit, sync: () -> Unit) {
+    val key = scope.opnameKey()
+    val saved by remember(dao, key) { dao.sectionFlow(key) }.collectAsStateWithLifecycle(null)
+    val savedRecord = remember(saved) { saved?.let { JSONObject(it.json) } }
+    val status = savedRecord?.optString("status")
+    val lastPayload = remember(savedRecord) { savedRecord?.optString("payload")?.let { JSONObject(it) } }
+    val counts = remember(key) { mutableStateMapOf<Long, String>() }
+    var note by rememberSaveable(key) { mutableStateOf("") }
+    var search by rememberSaveable(key) { mutableStateOf("") }
+    val catalog by remember(dao) { dao.sectionFlow("opname_products") }.collectAsStateWithLifecycle(null)
+    val eligible = remember(catalog) { catalog.rows() }
+    val validQty = remember { Regex("""\d{1,8}(?:\.\d{1,3})?""") }
+    val pending = status == "PENDING"
+    val visible = eligible.filter { it.getString("name").contains(search, ignoreCase = true) }
+    val canSave = counts.isNotEmpty() && counts.size <= 500 && counts.values.all { validQty.matches(it) } &&
+        eligible.count { it.getLong("id") in counts } == counts.size && note.toByteArray(Charsets.UTF_8).size <= 500
+    Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Stok Opname", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Isi jumlah fisik barang saat diperlukan. Gunakan 0 jika barang habis.")
+        if (lastPayload != null) {
+            val label = when (status) {
+                "PENDING" -> "Belum tersinkron ke web"
+                "SYNCED" -> "Tersinkron ke web"
+                else -> "Laporan ditolak. Perbarui katalog dan isi ulang jumlah fisik."
+            }
+            Text("$label · ${lastPayload.getString("counted_at")} WIB")
+        }
+        if (pending) {
+            TextButton(onClick = sync) { Text("Sinkronkan Sekarang") }
+        } else {
+            OutlinedTextField(search, { search = it }, label = { Text("Cari barang") }, singleLine = true)
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (catalog == null) item { Text("Sinkronkan POS untuk memuat daftar barang.") }
+                else if (visible.isEmpty()) item { Text("Tidak ada barang yang cocok.") }
+                items(visible, key = { it.getLong("id") }) { product ->
+                    val id = product.getLong("id")
+                    val name = product.getString("name")
+                    val unit = product.optString("base_unit")
+                    OutlinedTextField(counts[id].orEmpty(), { raw ->
+                        val qty = raw.replace(',', '.')
+                        if (qty.isBlank()) counts.remove(id) else counts[id] = qty
+                    }, label = { Text(if (unit.isBlank()) name else "$name ($unit)") },
+                        isError = counts[id]?.let { !validQty.matches(it) } == true, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth())
+                }
+            }
+            OutlinedTextField(note, { note = it }, label = { Text("Catatan (opsional)") }, maxLines = 2,
+                isError = note.toByteArray(Charsets.UTF_8).size > 500, modifier = Modifier.fillMaxWidth())
+            Button(enabled = canSave, onClick = {
+                val items = JSONArray()
+                eligible.forEach { product ->
+                    val id = product.getLong("id")
+                    counts[id]?.let { items.put(JSONObject().put("product_id", id).put("qty", it)) }
+                }
+                save(JSONObject().put("report_id", UUID.randomUUID().toString())
+                    .put("counted_at", ZonedDateTime.now(wib).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")))
+                    .put("items", items).put("note", note.trim()))
+            }) { Text("Simpan Laporan (${counts.size} barang)") }
+        }
+    }
+    LaunchedEffect(lastPayload?.optString("report_id")) {
+        if (status == "PENDING" || status == "SYNCED") {
+            counts.clear()
+            note = ""
+        }
+    }
+}
 
 internal fun localStock(products: List<CatalogProduct>, section: SyncSection?, outbox: List<SaleOutbox>, branch: Long): Map<Long, String> {
     val stock = section.rows().associate { it.getLong("product_id") to it.getString("base_qty").toBigDecimal() }

@@ -91,10 +91,29 @@ request('login', array_replace($credentials, ['username' => 'uji-tanpa-hak']), 4
 request('initial', [], 401);
 $login = request('login', $credentials);
 $token = $login['token'];
+$opname = [
+  'report_id' => uuid(),
+  'counted_at' => (new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s'),
+  'items' => [['product_id' => 21, 'qty' => '3.5'], ['product_id' => 21, 'qty' => '0']],
+  'note' => 'Hitung fisik uji',
+];
+request('stock_opname', $opname, 422);
+array_pop($opname['items']);
+$opname['items'][] = ['product_id' => 31, 'qty' => '0'];
+$ledgerCount = (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn();
+check(request('stock_opname', $opname)['report_id'] === $opname['report_id'], 'POS opname was accepted.');
+check(request('stock_opname', $opname)['report_id'] === $opname['report_id'], 'Opname retry must be idempotent.');
+request('stock_opname', array_replace($opname, ['note' => 'Berbeda']), 409);
+$opnameRows = $db->query('SELECT * FROM pos_stock_opname_reports')->fetchAll();
+check(count($opnameRows) === 1 && (int)$opnameRows[0]['branch_id'] === 1
+  && json_decode($opnameRows[0]['items_json'], true)[0]['qty'] === '3.5'
+  && (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $ledgerCount,
+  'Opname must save the physical count for the POS branch without posting inventory changes.');
 request('initial', [], 401, deviceOverride: uuid());
 $initial = request('initial');
 check($initial['full'] && array_column($initial['products'], 'id') === [11, 21]
   && array_column($initial['categories'], 'name') === ['Menu', 'Minuman'], 'Initial catalog parity.');
+check(array_column($initial['opname_products'], 'id') === [21, 31], 'Opname includes tracked materials outside the sales catalog.');
 $tea = by_id($initial['products'], 11);
 $noodle = by_id($initial['products'], 21);
 $bomVersion = $initial['bom'][0]['version'];
@@ -220,6 +239,13 @@ $legacyReport = $web('/pos/report.php?date=' . $dayText);
 check(str_contains($legacyReport, 'data-is-android-app="1"')
   && str_contains($legacyReport, 'data-document-type="sales_report"')
   && str_contains($legacyReport, 'PENJUALAN BERSIH'), 'Legacy WebView report payload unavailable.');
+$adminReport = $web('/admin/pos_daily_report.php?branch_id=1&date=' . $dayText . '&close=1');
+$latestReport = request('report', ['date' => $dayText]);
+check(str_contains($adminReport, 'Kembali ke Penjualan') && !str_contains($adminReport, 'Selesaikan &amp; Logout')
+  && str_contains($adminReport, '"total_minor":' . $latestReport['summary']['net_minor']),
+  'Admin date filter must display the same daily totals as Android without exposing a logout action.');
+check(str_contains($web('/admin/stock_opname.php?branch_id=1'), 'Hitung fisik uji')
+  && !str_contains($web('/admin/stock_opname.php?branch_id=2'), 'Hitung fisik uji'), 'POS opname must appear on its own branch report.');
 $closing = $web('/pos/report.php?close=1');
 check(str_contains($closing, 'Selesaikan &amp; Logout'), 'Legacy WebView closing report did not render.');
 try {

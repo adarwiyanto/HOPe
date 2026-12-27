@@ -10,12 +10,14 @@ require_once __DIR__ . '/../core/pos_daily_report.php';
 
 start_secure_session();
 require_login();
-require_menu_access('pos');
+$adminReport = defined('ADMIN_POS_DAILY_REPORT') && ADMIN_POS_DAILY_REPORT;
+if ($adminReport) require_admin();
+require_menu_access($adminReport ? 'sales' : 'pos');
 header('Cache-Control: no-store');
 $tz = new DateTimeZone('Asia/Jakarta');
 $now = new DateTimeImmutable('now', $tz);
 $today = $now->setTime(0, 0);
-$closing = ($_GET['close'] ?? '') === '1';
+$closing = !$adminReport && ($_GET['close'] ?? '') === '1';
 $selected = $closing ? $today->format('Y-m-d') : (string)($_GET['date'] ?? $today->format('Y-m-d'));
 $day = DateTimeImmutable::createFromFormat('!Y-m-d', $selected, $tz);
 if (!$day || $day->format('Y-m-d') !== $selected || $day > $today) {
@@ -25,6 +27,13 @@ if (!$day || $day->format('Y-m-d') !== $selected || $day > $today) {
 $me = current_user();
 $cashier = (string)($me['name'] ?? 'Kasir');
 $branchId = active_branch_id();
+$reportBranches = $adminReport ? inventory_branches() : [];
+if ($adminReport) {
+  $requestedBranch = filter_input(INPUT_GET, 'branch_id', FILTER_VALIDATE_INT);
+  if (in_array($requestedBranch, array_map('intval', array_column($reportBranches, 'id')), true)) {
+    $branchId = $requestedBranch;
+  }
+}
 $storeName = setting('store_name', app_config()['app']['name']);
 $storeLogo = (string)setting('store_logo', '');
 $logoSrc = $storeLogo === '' ? '' : (preg_match('/^https?:\/\//i', $storeLogo) ? $storeLogo : upload_url($storeLogo, 'image'));
@@ -39,16 +48,19 @@ try {
   $summary = pos_daily_report_fetch(db(), $branchId, $day);
 } catch (Throwable $e) {
   error_log('POS daily report: ' . $e->getMessage());
-  $error = 'Rekap tidak dapat dimuat. Coba lagi sebelum tutup kasir.';
+  $error = 'Rekap tidak dapat dimuat. Silakan coba lagi.';
 }
 $lines = [];
 $payload = null;
+$quantity = fn($value) => format_number_custom($value, 3, [
+  'decimal_separator' => ',', 'thousand_separator' => '.', 'trim_trailing_zero' => true,
+]);
+$money = fn($value) => 'Rp ' . format_number_id($value, round($value, 2) === round($value) ? 0 : 2);
 if ($summary !== null) {
-  $money = fn($value) => 'Rp ' . format_number_id($value, 0);
   $lines = [
     ['label' => 'Jumlah transaksi', 'value' => (string)$summary['transactions']],
     ['label' => 'Transaksi aktif', 'value' => (string)$summary['active']],
-    ['label' => 'Jumlah item', 'value' => format_number_id($summary['qty'], 0)],
+    ['label' => 'Jumlah item', 'value' => $quantity($summary['qty'])],
     ['label' => 'Tunai', 'value' => $money($summary['payments']['cash'])],
     ['label' => 'QRIS', 'value' => $money($summary['payments']['qris'])],
     ['label' => 'GoFood', 'value' => $money($summary['payments']['gofood'])],
@@ -71,8 +83,9 @@ if ($summary !== null) {
     'report_title' => 'REKAP PENJUALAN HARIAN',
     'period_label' => $day->format('d/m/Y') . ' (WIB)',
     'summary_lines' => $lines,
-    'items' => array_map(fn($p) => $p + ['price' => 0], $summary['products']),
+    'items' => array_map(fn($p) => $p + ['price' => 0, 'subtotal_minor' => (int)round($p['subtotal'] * 100)], $summary['products']),
     'total' => (int)round($summary['net']),
+    'total_minor' => (int)round($summary['net'] * 100),
     'paper_width' => 58,
   ];
 }
@@ -95,6 +108,14 @@ if ($summary !== null) {
       <p><?php echo e($branchName); ?> � <?php echo e($day->format('d/m/Y')); ?></p>
       <?php if (!$closing): ?>
         <form method="get" class="report-date">
+          <?php if ($reportBranches): ?>
+            <label for="report-branch">Cabang</label>
+            <select id="report-branch" name="branch_id">
+              <?php foreach ($reportBranches as $branch): ?>
+                <option value="<?php echo (int)$branch['id']; ?>" <?php echo (int)$branch['id'] === $branchId ? 'selected' : ''; ?>><?php echo e($branch['branch_name']); ?></option>
+              <?php endforeach; ?>
+            </select>
+          <?php endif; ?>
           <label for="report-date">Tanggal</label>
           <input id="report-date" type="date" name="date" value="<?php echo e($selected); ?>" max="<?php echo e($today->format('Y-m-d')); ?>" required>
           <button class="btn btn-secondary" type="submit">Tampilkan</button>
@@ -107,7 +128,7 @@ if ($summary !== null) {
         <button class="btn btn-secondary" type="button" data-print-window>Print Browser</button>
         <button class="btn btn-muted" type="button" data-open-printer-settings hidden>Pengaturan Printer</button>
       <?php endif; ?>
-      <a class="btn btn-secondary" href="<?php echo e(base_url('pos/index.php')); ?>">Kembali ke POS</a>
+      <a class="btn btn-secondary" href="<?php echo e(base_url($adminReport ? 'admin/sales.php' : 'pos/index.php')); ?>"><?php echo $adminReport ? 'Kembali ke Penjualan' : 'Kembali ke POS'; ?></a>
       <?php if ($closing && $summary !== null && !$pending): ?>
         <form method="post" action="<?php echo e(base_url('pos/logout.php')); ?>">
           <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
@@ -143,8 +164,8 @@ if ($summary !== null) {
           <div class="receipt-item">
             <div class="receipt-item-name"><?php echo e($item['name']); ?></div>
             <div class="receipt-item-row">
-              <span><?php echo e(format_number_id($item['qty'], 0)); ?> item</span>
-              <span>Rp <?php echo e(format_number_id($item['subtotal'], 0)); ?></span>
+              <span><?php echo e($quantity($item['qty'])); ?> item</span>
+              <span><?php echo e($money($item['subtotal'])); ?></span>
             </div>
           </div>
         <?php endforeach; ?>

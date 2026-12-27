@@ -28,10 +28,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import id.my.hopenoodles.hopepos.data.model.ReceiptPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 private val Red = Color(0xFFC52213)
 private val Navy = Color(0xFF102745)
@@ -112,6 +115,9 @@ class PosActivity : ComponentActivity() {
         var showOrders by remember { mutableStateOf(false) }
         var showRewards by remember { mutableStateOf(false) }
         var correction by remember { mutableStateOf<SaleCorrection?>(null) }
+        var closing by remember { mutableStateOf(false) }
+        var closingReceipt by remember { mutableStateOf<ReceiptPayload?>(null) }
+        var confirmLogout by remember { mutableStateOf(false) }
 
         fun run(action: suspend () -> Unit) {
             coroutine.launch {
@@ -129,20 +135,44 @@ class PosActivity : ComponentActivity() {
             val lines = dao.draft()
             if (lines.isNotEmpty()) quote = PaymentQuote(id, lines, dao.draftOrder(), dao.draftRewards(), method)
         }
+        fun prepareClose() {
+            val scope = operator ?: return
+            if (closing || committing) return
+            closingReceipt = null
+            closing = true
+            run {
+                try {
+                    closingReceipt = dailyReceipt(closingReport(repository, grant), scope)
+                } finally {
+                    closing = false
+                }
+            }
+        }
+        fun navigate(destination: Page) {
+            if (closing || committing || page == destination) return
+            page = destination
+            closingReceipt = null
+            if (destination == Page.CLOSE) prepareClose()
+        }
+        fun askLogout() {
+            if (!closing && !committing) confirmLogout = true
+        }
         LaunchedEffect(printer) { printer.recover() }
-        BackHandler(enabled = page != Page.SALE) { page = Page.SALE }
+        BackHandler(enabled = page != Page.SALE) { navigate(Page.SALE) }
 
         Surface(Modifier.fillMaxSize(), color = Cream) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val tablet = maxWidth >= 840.dp && maxHeight >= 420.dp
                 val total = draft.sumOf { it.lineTotal }
                 Row(Modifier.fillMaxSize().background(if (tablet) Color(0xFFB72213) else Navy).safeDrawingPadding()) {
-                    if (tablet) Sidebar(page, operator) { page = it }
+                    if (tablet) Sidebar(page, operator, ::askLogout, ::navigate)
                     Column(Modifier.weight(1f).fillMaxHeight().background(Cream)) {
-                        Header(operator, outbox, tablet, now, online, lastSync != null, changes.count { it.state == "PENDING" })
+                        Header(operator, outbox, tablet, now, online, lastSync != null, changes.count { it.state == "PENDING" },
+                            ::askLogout) { navigate(Page.CLOSE) }
                         if (operator == null) {
                             Enrollment(grant) { login = true }
                         } else {
+                            val scope = checkNotNull(operator)
                             when (page) {
                                 Page.SALE, Page.PRODUCTS -> Row(Modifier.weight(1f).fillMaxWidth()) {
                                     val readOnly = page == Page.PRODUCTS
@@ -170,6 +200,33 @@ class PosActivity : ComponentActivity() {
                                 Page.REPORT -> DailyReport(dao, branch, date, Modifier.weight(1f)) {
                                     PosSyncWorker.sync(this@PosActivity, it.toString())
                                 }
+                                Page.OPNAME -> StockOpname(scope, dao, Modifier.weight(1f), save = { payload ->
+                                    run {
+                                        repository.queueOpname(scope, payload)
+                                        PosSyncWorker.sync(this@PosActivity)
+                                    }
+                                }, sync = { PosSyncWorker.sync(this@PosActivity) })
+                                Page.CLOSE -> ClosingReport(closingReceipt, closing, Modifier.weight(1f), ::prepareClose) {
+                                    val receipt = closingReceipt
+                                    if (!closing && receipt != null) {
+                                        closing = true
+                                        run {
+                                            try {
+                                                repository.requireEmptyCart()
+                                                val today = LocalDate.now(wib).format(DateTimeFormatter.BASIC_ISO_DATE)
+                                                check(receipt.receiptId == "RPT-${scope.branchId}-$today") {
+                                                    "Tanggal sudah berubah. Perbarui rekap sebelum mencetak."
+                                                }
+                                                printer.sendReport(receipt)
+                                                signOut(repository, grant)
+                                                closingReceipt = null
+                                                page = Page.SALE
+                                            } finally {
+                                                closing = false
+                                            }
+                                        }
+                                    }
+                                }
                                 Page.SETTINGS -> PrinterSettings(printer, Modifier.weight(1f),
                                     renew = { login = true }, sync = { PosSyncWorker.sync(this@PosActivity) },
                                     action = ::run)
@@ -181,13 +238,25 @@ class PosActivity : ComponentActivity() {
                                         Text("Keranjang (${draft.sumOf { it.quantity }})  •  ${money(total)}")
                                     }
                                 }
-                                PosBottomBar(page) { page = it }
+                                PosBottomBar(page, ::navigate)
                             }
                         }
                     }
                 }
             }
         }
+
+        if (confirmLogout) AlertDialog(onDismissRequest = { confirmLogout = false }, title = { Text("Keluar dari POS?") },
+            text = { Text("Transaksi yang masih antre tetap tersimpan dan dapat disinkronkan setelah masuk kembali.") },
+            confirmButton = { TextButton(onClick = {
+                confirmLogout = false
+                run {
+                    signOut(repository, grant)
+                    closingReceipt = null
+                    page = Page.SALE
+                }
+            }) { Text("Keluar") } },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Batal") } })
 
         if (login) {
             LoginDialog({ login = false }) { username, password ->
