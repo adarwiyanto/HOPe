@@ -19,4 +19,7 @@ return [
     'session_name' => 'TOKOSESS',
     'csp_enforce' => false, // legacy fallback (CSP_ENFORCE env lebih diprioritaskan)
   ],
+  'uploads' => [
+    'base_path' => '', // Path absolut folder privat yang berisi images/ dan docs/.
+  ],
 ];

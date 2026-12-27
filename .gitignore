@@ -1,0 +1,13 @@
+/config.php
+/config.local.php
+/.env
+/.env.*
+!/.env.example
+
+/install/LOCK
+/install/install.lock
+
+/private_uploads/
+/privateuploads/
+/uploads/*
+!/uploads/.htaccess

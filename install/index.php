@@ -1,8 +1,14 @@
 <?php
 // Installer: membuat DB + tabel + admin + config.php, lalu lock.
+require_once __DIR__ . '/../core/db.php';
+
 $lock = __DIR__ . '/install.lock';
 $lockAlt = __DIR__ . '/LOCK';
-if (file_exists($lock) || file_exists($lockAlt)) {
+if (getenv('HOPE_CONFIG_FILE') && !is_file(app_config_path())) {
+  http_response_code(503);
+  exit('Konfigurasi HOPE belum tersedia.');
+}
+if (is_file(app_config_path()) || file_exists($lock) || file_exists($lockAlt)) {
   header('Location: ../adm.php');
   exit;
 }
@@ -245,7 +251,9 @@ if (!defined('HOPE_UPLOAD_BASE')) {
     define('HOPE_UPLOAD_BASE', \$base);
 }
 PHP;
-    file_put_contents($configLocalPath, $configLocalPhp);
+    if (!is_file($configLocalPath)) {
+      file_put_contents($configLocalPath, $configLocalPhp);
+    }
 
     // Lock installer
     file_put_contents($lock, "installed_at=" . date('c'));

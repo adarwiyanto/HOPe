@@ -7,7 +7,7 @@ require_once __DIR__ . '/core/auth.php';
 start_secure_session();
 
 if ((file_exists(__DIR__ . '/install/install.lock') === false && file_exists(__DIR__ . '/install/LOCK') === false)
-  && !file_exists(__DIR__ . '/config.php')) {
+  && !is_file(app_config_path()) && !getenv('HOPE_CONFIG_FILE')) {
   redirect('install/index.php');
 }
 

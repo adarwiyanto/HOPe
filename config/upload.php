@@ -1,13 +1,17 @@
 <?php
-if (!defined('UPLOAD_BASE')) {
-  $localConfig = __DIR__ . '/../config.local.php';
-  if (file_exists($localConfig)) {
-    require_once $localConfig;
-  }
+require_once __DIR__ . '/../core/db.php';
 
+if (!defined('UPLOAD_BASE')) {
   $envBase = getenv('HOPE_UPLOAD_BASE');
-  if (!$envBase && defined('HOPE_UPLOAD_BASE')) {
-    $envBase = HOPE_UPLOAD_BASE;
+  if (!$envBase && is_file(app_config_path())) {
+    $envBase = app_config()['uploads']['base_path'] ?? '';
+  }
+  if (!$envBase) {
+    $localConfig = __DIR__ . '/../config.local.php';
+    if (is_file($localConfig)) {
+      require_once $localConfig;
+    }
+    $envBase = getenv('HOPE_UPLOAD_BASE') ?: (defined('HOPE_UPLOAD_BASE') ? HOPE_UPLOAD_BASE : '');
   }
   $base = '';
   $root = realpath(__DIR__ . '/..');
