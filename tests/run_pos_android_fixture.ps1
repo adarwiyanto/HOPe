@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)] [string] $Php,
     [Parameter(Mandatory)] [string] $MariaDbBin,
     [int] $DatabasePort = 33488,
-    [int] $HttpPort = 18488
+    [int] $HttpPort = 18488,
+    [int] $SmtpPort = 25488
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -22,10 +23,14 @@ foreach ($folder in 'core','config','api','lib','pos','assets') {
     Copy-Item -LiteralPath (Join-Path $repo $folder) -Destination $site -Recurse
 }
 New-Item -ItemType Directory -Path (Join-Path $site 'admin') | Out-Null
-foreach ($file in 'pos_android.php','partials_sidebar.php') {
+New-Item -ItemType Directory -Path (Join-Path $site 'install') | Out-Null
+Copy-Item -LiteralPath (Join-Path $repo 'install/index.php') -Destination (Join-Path $site 'install/index.php')
+foreach ($file in 'pos_android.php','partials_sidebar.php','customers.php','sales.php','dashboard.php') {
     Copy-Item -LiteralPath (Join-Path $repo "admin/$file") -Destination (Join-Path $site 'admin')
 }
-Copy-Item -LiteralPath (Join-Path $repo 'download.php') -Destination $site
+foreach ($file in 'download.php','adm.php','auth.php','customer.php','invite.php','profile.php') {
+    Copy-Item -LiteralPath (Join-Path $repo $file) -Destination $site
+}
 Copy-Item -LiteralPath (Join-Path $repo 'db/updates_pos_android_offline.sql') -Destination $fixture
 
 $phpDir = Split-Path -Parent $Php
@@ -43,11 +48,12 @@ sys_temp_dir="$fixture"
 $phpOptions = @('-c', $ini)
 $env:HOPE_UPLOAD_BASE = Join-Path $fixture 'uploads'
 $env:HOPE_POS_FIXTURE_URL = "http://127.0.0.1:$HttpPort"
-$env:HOPE_POS_FIXTURE_CONFIG = Join-Path $site 'config.php'
+$env:HOPE_POS_FIXTURE_CONFIG = Join-Path $fixture 'config.php'
 @"
 <?php
 return [
   'app' => ['name' => 'HOPe Fixture', 'base_url' => '$env:HOPE_POS_FIXTURE_URL'],
+  'uploads' => ['base_path' => '$env:HOPE_UPLOAD_BASE'],
   'db' => ['host' => '127.0.0.1', 'port' => $DatabasePort, 'name' => 'hope_pos_offline_test',
     'charset' => 'utf8mb4', 'user' => 'root', 'pass' => ''],
   'pos_android' => ['enabled' => true, 'tls_proxy_ip' => '127.0.0.1', 'offline_seconds' => 3600,
@@ -63,8 +69,55 @@ $_SESSION['user'] = ['id' => 1, 'name' => 'Kasir Uji', 'role' => 'owner', 'role_
 echo json_encode(['cookie' => session_name() . '=' . session_id(), 'csrf' => csrf_token()]);
 '@ | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $site 'fixture-web-session.php')
 
+# Replace only reCAPTCHA verification in the disposable copy. SMTP goes to loopback.
+$fixtureFunctions = Join-Path $site 'core/functions.php'
+$functionText = [System.IO.File]::ReadAllText($fixtureFunctions)
+$functionText.Replace('  $diagnostic = [];', '  if ($secret === "fixture-secret") return $token === "fixture-token";' + [Environment]::NewLine + '  $diagnostic = [];') |
+    Set-Content -Encoding utf8NoBOM -LiteralPath $fixtureFunctions
+$env:HOPE_FIXTURE_SMTP_PORT = "$SmtpPort"
+$env:HOPE_FIXTURE_MAIL = Join-Path $fixture 'mail.txt'
+@'
+<?php
+$server = stream_socket_server('tcp://127.0.0.1:' . getenv('HOPE_FIXTURE_SMTP_PORT'));
+if (!$server) exit(1);
+while ($client = stream_socket_accept($server, -1)) {
+  fwrite($client, "220 fixture\r\n");
+  $auth = 0;
+  $message = null;
+  while (($line = fgets($client)) !== false) {
+    $line = rtrim($line, "\r\n");
+    if ($message !== null) {
+      if ($line !== '.') {
+        $message .= $line . "\n";
+        continue;
+      }
+      file_put_contents(getenv('HOPE_FIXTURE_MAIL'), $message, LOCK_EX);
+      $message = null;
+    } elseif ($line === 'QUIT') {
+      fwrite($client, "221 bye\r\n");
+      break;
+    } elseif ($line === 'DATA') {
+      $message = '';
+      fwrite($client, "354 send message\r\n");
+      continue;
+    } elseif ($line === 'AUTH LOGIN' || $auth === 1) {
+      $auth++;
+      fwrite($client, "334 credentials\r\n");
+      continue;
+    } elseif ($auth === 2) {
+      $auth = 0;
+      fwrite($client, "235 authenticated\r\n");
+      continue;
+    }
+    fwrite($client, "250 ok\r\n");
+  }
+  fclose($client);
+}
+'@ | Set-Content -Encoding utf8NoBOM -LiteralPath (Join-Path $fixture 'smtp.php')
+
 $database = $null
 $http = $null
+$smtp = $null
 try {
     & (Join-Path $MariaDbBin 'mariadb-install-db.exe') "--datadir=$data" "--port=$DatabasePort"
     if ($LASTEXITCODE -ne 0) { throw 'Could not initialize disposable MariaDB.' }
@@ -89,11 +142,18 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Failed to apply fixture SQL $file" }
     }
 
-    $http = Start-Process -PassThru -WindowStyle Hidden -FilePath $Php -ArgumentList (
+    $smtp = Start-Process -PassThru -WindowStyle Hidden -FilePath $Php -ArgumentList (
+        @('-c', "`"$ini`"", "`"$(Join-Path $fixture 'smtp.php')`"")
+    ) -RedirectStandardError (Join-Path $fixture 'smtp.log') -RedirectStandardOutput (Join-Path $fixture 'smtp.out')
+    $http = Start-Process -PassThru -WindowStyle Hidden -FilePath $Php -Environment @{
+        HOPE_CONFIG_FILE = $env:HOPE_POS_FIXTURE_CONFIG
+        HOPE_UPLOAD_BASE = $null
+    } -ArgumentList (
         @('-c', "`"$ini`"", '-S', "127.0.0.1:$HttpPort", '-t', "`"$site`"")
     ) -RedirectStandardError (Join-Path $fixture 'http.log') -RedirectStandardOutput (Join-Path $fixture 'http.out')
     Start-Sleep -Milliseconds 1200
     if ($http.HasExited) { throw 'Fixture PHP server did not start.' }
+    if ($smtp.HasExited) { throw 'Fixture SMTP server did not start.' }
     & $Php @phpOptions (Join-Path $PSScriptRoot 'pos_android_offline_test.php')
     if ($LASTEXITCODE -ne 0) { throw 'POS fixture test failed.' }
 } catch {
@@ -101,6 +161,7 @@ try {
     if (Test-Path -LiteralPath $httpLog) { Get-Content -LiteralPath $httpLog -Tail 20 | Write-Output }
     throw
 } finally {
+    if ($smtp -and !$smtp.HasExited) { Stop-Process -Id $smtp.Id }
     if ($http -and !$http.HasExited) { Stop-Process -Id $http.Id }
     if ($database -and !$database.HasExited) { Stop-Process -Id $database.Id }
     Write-Output "Disposable fixture and logs at $fixture"
