@@ -215,16 +215,18 @@ function ensure_customer_username_schema(): void {
   }
 }
 
-function customer_login_by_username(string $username, string $password): bool {
+function customer_login_by_username(string $username, string $password, bool $checkOnly = false): bool {
   ensure_customer_username_schema();
   $normalized = normalize_username($username);
   if ($normalized === '') {
     return false;
   }
 
-  $stmt = db()->prepare("SELECT * FROM customers WHERE LOWER(username) = ? LIMIT 1");
+  $column = filter_var($normalized, FILTER_VALIDATE_EMAIL) ? 'email' : 'username';
+  $stmt = db()->prepare("SELECT * FROM customers WHERE LOWER($column) = ? LIMIT 2");
   $stmt->execute([$normalized]);
-  $customer = $stmt->fetch();
+  $matches = $stmt->fetchAll();
+  $customer = count($matches) === 1 ? $matches[0] : null;
   if (!$customer) {
     return false;
   }
@@ -249,6 +251,7 @@ function customer_login_by_username(string $username, string $password): bool {
     }
   }
 
+  if ($checkOnly) return true;
   if ($verified && password_needs_rehash($hash, PASSWORD_DEFAULT)) {
     $newHash = password_hash($password, PASSWORD_DEFAULT);
     $stmt = db()->prepare("UPDATE customers SET password_hash=? WHERE id=?");

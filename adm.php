@@ -12,6 +12,7 @@ if ((file_exists(__DIR__ . '/install/install.lock') === false && file_exists(__D
 }
 
 $isAndroidApp = is_android_app_request();
+if (!$isAndroidApp) redirect(base_url('auth.php'));
 $me = current_user();
 if ($me && $isAndroidApp) {
   redirect(base_url('pos/index.php'));
@@ -85,7 +86,7 @@ $appName = app_config()['app']['name'];
       <form method="post" class="admin-login">
         <input type="hidden" name="_csrf" value="<?php echo e(csrf_generate_token()); ?>">
         <div class="row">
-          <label>Username</label>
+          <label>Username / Email</label>
           <input name="username" autocomplete="username" required>
         </div>
         <div class="row">

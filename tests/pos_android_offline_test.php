@@ -243,6 +243,92 @@ request('initial', [], 401);
 check(request('login', $credentials, 403)['error'] === 'DEVICE_NOT_ENROLLED', 'Disabled device fell back to config.');
 $web($deviceAdmin, ['device_id' => $device, 'branch_id' => 1, 'enabled' => 1, 'access' => 'all']);
 $token = request('login', $credentials)['token'];
+$db->exec("UPDATE users SET email='owner@example.test' WHERE id=1");
+$db->exec("UPDATE users SET role='pegawai', email='staff@example.test' WHERE id=2");
+$db->prepare("UPDATE customers SET username='pelanggan-uji', email='customer@example.test',
+  phone='0812-1111-2222', gender='male', birth_date='1990-05-05', password_hash=? WHERE id=1")
+  ->execute([password_hash($password, PASSWORD_DEFAULT)]);
+$db->exec("INSERT INTO settings (`key`,value) VALUES
+  ('smtp_host','127.0.0.1'),('smtp_port'," . (int)getenv('HOPE_FIXTURE_SMTP_PORT') . "),
+  ('smtp_secure','none'),('smtp_user','fixture'),('smtp_pass','fixture'),('smtp_from_email','local@example.test'),
+  ('recaptcha_site_key','fixture-key'),('recaptcha_secret_key','fixture-secret')
+  ON DUPLICATE KEY UPDATE value=VALUES(value)");
+
+function browser(): Closure {
+  global $root;
+  $cookies = [];
+  $csrf = '';
+  return static function (string $path, ?array $fields = null) use ($root, &$cookies, &$csrf): array {
+    $headers = ['Content-Type: application/x-www-form-urlencoded'];
+    if ($cookies) $headers[] = 'Cookie: ' . implode('; ', $cookies);
+    $http = ['method' => $fields === null ? 'GET' : 'POST', 'header' => $headers,
+      'ignore_errors' => true, 'follow_location' => 0, 'timeout' => 10];
+    if ($fields !== null) $http['content'] = http_build_query($fields + ['_csrf' => $csrf]);
+    $body = file_get_contents($root . $path, false, stream_context_create(['http' => $http]));
+    $location = '';
+    foreach ($http_response_header ?? [] as $header) {
+      if (preg_match('/^Set-Cookie: ([^=;]+)=[^;]*/i', $header, $match)) {
+        $cookies[$match[1]] = substr($match[0], strlen('Set-Cookie: '));
+      }
+      if (str_starts_with(strtolower($header), 'location: ')) $location = substr($header, 10);
+    }
+    if (preg_match('/name="_csrf" value="([^"]+)"/', (string)$body, $match)) $csrf = $match[1];
+    preg_match('/\s([0-9]{3})\s/', $http_response_header[0] ?? '', $status);
+    return [(int)($status[1] ?? 0), $location, (string)$body];
+  };
+}
+
+function web_login(Closure $client, string $identifier, string $password, string $target): void {
+  $client('/auth.php');
+  [$status, $location] = $client('/auth.php', ['action' => 'login', 'username' => $identifier, 'password' => $password]);
+  check($status === 302 && str_ends_with($location, $target), "Unexpected login destination for $identifier ($status, $location).");
+}
+
+function received_code(string $to): string {
+  $mail = file_get_contents((string)getenv('HOPE_FIXTURE_MAIL'));
+  check(str_contains($mail, 'To: <' . $to . '>') && preg_match('/Kode verifikasi Anda: ([0-9]{6})/', $mail, $match) === 1,
+    'Missing expected verification email in local SMTP capture.');
+  return $match[1];
+}
+
+check(str_ends_with(browser()('/adm.php')[1], '/auth.php'), 'Browser admin entry did not use unified login.');
+check(str_ends_with(browser()('/install/index.php')[1], '../adm.php'), 'Installer reopened despite a configured site.');
+web_login(browser(), 'uji-tanpa-hak', $password, '/pos/index.php');
+foreach (['uji-pos', 'OWNER@EXAMPLE.TEST'] as $identifier) {
+  web_login(browser(), $identifier, $password, '/admin/dashboard.php');
+}
+foreach (['pelanggan-uji', 'customer@example.test'] as $identifier) {
+  web_login(browser(), $identifier, $password, '/customer.php');
+}
+$db->exec("UPDATE customers SET email='owner@example.test' WHERE id=1");
+foreach (['employee' => '/admin/dashboard.php', 'customer' => '/customer.php'] as $type => $target) {
+  $client = browser();
+  $client('/auth.php');
+  $loginForm = ['action' => 'login', 'username' => 'owner@example.test', 'password' => $password];
+  [$status, , $body] = $client('/auth.php', $loginForm);
+  check($status === 200 && str_contains($body, 'name="account_type"'), 'Shared email did not prompt for account type.');
+  [, $location] = $client('/auth.php', $loginForm + ['account_type' => $type]);
+  check(str_ends_with($location, $target), 'Shared email routed to the wrong account.');
+}
+$registration = browser();
+$registration('/auth.php?tab=register');
+$register = ['action' => 'register', 'name' => 'Pelanggan Baru', 'username' => 'pelanggan-baru',
+  'email' => 'staff@example.test', 'phone' => '081333344455', 'password' => $password,
+  'password_confirm' => $password, 'gender' => 'other', 'birth_date' => '1995-03-01',
+  'g-recaptcha-response' => 'fixture-token'];
+[, , $body] = $registration('/auth.php', $register);
+check(str_contains($body, 'confirm_register') && (int)$db->query('SELECT COUNT(*) FROM customers')->fetchColumn() === 1,
+  'Registration created a customer before verifying the shared staff email.');
+[, $location] = $registration('/auth.php', ['action' => 'confirm_register', 'code' => received_code('staff@example.test')]);
+check(str_ends_with($location, '/customer.php') && (int)$db->query('SELECT COUNT(*) FROM customers')->fetchColumn() === 2,
+  'Verified shared staff email did not create a customer.');
+$duplicate = browser();
+$duplicate('/auth.php?tab=register');
+$duplicate('/auth.php', array_replace($register, ['username' => 'duplikat-uji', 'phone' => '081222233344']));
+[, , $body] = $duplicate('/auth.php', ['action' => 'confirm_register', 'code' => received_code('staff@example.test')]);
+check(str_contains($body, 'Email telah terdaftar') && (int)$db->query('SELECT COUNT(*) FROM customers')->fetchColumn() === 2,
+  'Registration duplicated a customer after email verification.');
+
 $db->exec("UPDATE branches SET is_active=0 WHERE id=1");
 request('delta', ['cursor' => $added['cursor']], 401);
 echo "POS Android offline integration passed (MariaDB dump baseline).\n";

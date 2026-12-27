@@ -106,3 +106,22 @@ function with_customer_identity_lock(callable $write): mixed {
     $db->prepare('DO RELEASE_LOCK(?)')->execute([$name]);
   }
 }
+
+function register_customer_profile(array $data, bool $verified = false): ?array {
+  return with_customer_identity_lock(static function (PDO $db) use ($data, $verified): ?array {
+    $email = $data['email'];
+    $customerExists = customer_email_exists($email);
+    if (!$verified && ($customerExists || employee_email_exists($email))) return null;
+    if ($customerExists) {
+      throw new InvalidArgumentException('Email telah terdaftar sebagai pelanggan. Silakan masuk dengan akun tersebut.');
+    }
+    validate_customer_identity($data['name'], $data['username']);
+    validate_customer_phone($data['phone']);
+    $db->prepare('INSERT INTO customers (name, username, email, phone, password_hash, gender, birth_date)
+      VALUES (?,?,?,?,?,?,?)')->execute([$data['name'], $data['username'], $email, $data['phone'],
+        $data['hash'], $data['gender'], $data['birthDate']]);
+    $stmt = $db->prepare('SELECT * FROM customers WHERE id=?');
+    $stmt->execute([(int)$db->lastInsertId()]);
+    return $stmt->fetch();
+  });
+}

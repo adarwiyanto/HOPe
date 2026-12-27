@@ -108,15 +108,17 @@ function current_user(): ?array {
   return $_SESSION['user'] ?? null;
 }
 
-function login_attempt(string $username, string $password, bool $remember = false): bool {
+function login_attempt(string $username, string $password, bool $remember = false, bool $checkOnly = false): bool {
   ensure_user_profile_columns();
   ensure_roles_permissions_schema();
+  $email = filter_var($username, FILTER_VALIDATE_EMAIL);
   $stmt = db()->prepare("SELECT u.id, u.username, u.name, u.role, u.role_id, u.email, u.avatar_path, u.password_hash, r.role_key
     FROM users u
     LEFT JOIN roles r ON r.id=u.role_id
-    WHERE u.username=? LIMIT 1");
-  $stmt->execute([$username]);
-  $u = $stmt->fetch();
+    WHERE " . ($email ? "LOWER(u.email)=? OR u.username=?" : "u.username=?") . " LIMIT 2");
+  $stmt->execute($email ? [strtolower($username), $username] : [$username]);
+  $matches = $stmt->fetchAll();
+  $u = count($matches) === 1 ? $matches[0] : null;
   if (!$u) return false;
   $hash = (string)$u['password_hash'];
   $verified = password_verify($password, $hash);
@@ -136,6 +138,7 @@ function login_attempt(string $username, string $password, bool $remember = fals
     }
   }
 
+  if ($checkOnly) return true;
   start_session();
   session_regenerate_id(true);
   if ($verified && password_needs_rehash($hash, PASSWORD_DEFAULT)) {

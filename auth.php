@@ -1,11 +1,10 @@
 <?php
-require_once __DIR__ . '/config.local.php';
 require_once __DIR__ . '/core/db.php';
 require_once __DIR__ . '/core/functions.php';
 require_once __DIR__ . '/core/security.php';
 require_once __DIR__ . '/core/auth.php';
 require_once __DIR__ . '/core/csrf.php';
-require_once __DIR__ . '/core/customer_auth.php';
+require_once __DIR__ . '/core/customer_profile.php';
 require_once __DIR__ . '/core/registration_recaptcha_log.php';
 
 start_secure_session();
@@ -15,10 +14,14 @@ customer_bootstrap_from_cookie();
 
 $redirectInternal = static function (?array $user): void {
   if (!$user) return;
-  if (in_array($user['role'] ?? '', ['admin', 'owner'], true)) {
-    redirect(base_url('admin/dashboard.php'));
+  $id = (int)$user['id'];
+  if (($user['role'] ?? '') === 'kasir' && has_menu_access($id, 'pos')) {
+    redirect(base_url('pos/index.php'));
   }
-  redirect(base_url('pos/index.php'));
+  if (has_menu_access($id, 'dashboard')) redirect(base_url('admin/dashboard.php'));
+  if (has_menu_access($id, 'pos')) redirect(base_url('pos/index.php'));
+  if (has_menu_access($id, 'stock_opname')) redirect(base_url('admin/stock_opname.php'));
+  redirect(base_url('profile.php'));
 };
 
 $internal = current_user();
@@ -32,6 +35,8 @@ if ($customer) {
 
 $err = '';
 $ok = '';
+$chooseAccount = false;
+$username = '';
 $activeTab = ($_GET['tab'] ?? 'login') === 'register' ? 'register' : 'login';
 
 $recaptchaSiteKey = setting('recaptcha_site_key', '');
@@ -70,18 +75,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         throw new Exception('Terlalu banyak percobaan login. Silakan coba lagi nanti.');
       }
 
-      if (login_attempt($username, $password)) {
+      $type = (string)($_POST['account_type'] ?? '');
+      if (filter_var($username, FILTER_VALIDATE_EMAIL) && employee_email_exists($username) && customer_email_exists($username)) {
+        if (!in_array($type, ['employee', 'customer'], true)) {
+          if (login_attempt($username, $password, false, true) || customer_login_by_username($username, $password, true)) {
+            $chooseAccount = true;
+            throw new RuntimeException('Pilih jenis akun, lalu masukkan kembali password.');
+          }
+          rate_limit_record('public_login', $rateId);
+          throw new RuntimeException('Username, email, atau password salah.');
+        }
+        $chooseAccount = true;
+      } else {
+        $type = '';
+      }
+
+      if ($type !== 'customer' && login_attempt($username, $password, ($_POST['remember_me'] ?? '') === '1')) {
         rate_limit_clear('public_login', $rateId);
         $redirectInternal(current_user());
       }
 
-      if (customer_login_by_username($username, $password)) {
+      if ($type !== 'employee' && customer_login_by_username($username, $password)) {
         rate_limit_clear('public_login', $rateId);
         redirect(base_url('customer.php'));
       }
 
       rate_limit_record('public_login', $rateId);
       throw new Exception('Username atau password salah.');
+    }
+
+    if ($action === 'confirm_register') {
+      $activeTab = 'register';
+      $data = confirm_customer_email_code('customer_registration', (string)($_POST['code'] ?? ''));
+      customer_create_session(register_customer_profile($data, true));
+      redirect(base_url('customer.php'));
     }
 
     if ($action === 'register') {
@@ -95,40 +122,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $gender = trim((string)($_POST['gender'] ?? ''));
       $birthDate = trim((string)($_POST['birth_date'] ?? ''));
 
-      if ($name === '') throw new Exception('Nama wajib diisi.');
-      if ($username === '' || !is_valid_username($username)) {
-        throw new Exception('Username wajib 3-50 karakter (huruf/angka/titik/underscore/dash).');
-      }
-      if (username_exists_anywhere($username)) {
-        throw new Exception('Username sudah dipakai. Gunakan username lain.');
-      }
-      if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        throw new Exception('Email tidak valid.');
-      }
-      $stmt = db()->prepare("SELECT id FROM customers WHERE LOWER(email)=? LIMIT 1");
-      $stmt->execute([$email]);
-      if ($stmt->fetch()) {
-        throw new Exception('Email sudah dipakai. Masukkan email lain.');
-      }
-      if ($phone === '' || !preg_match('/^[0-9+][0-9\s\-]{6,20}$/', $phone)) {
-        throw new Exception('Nomor telepon tidak valid.');
-      }
-      $stmt = db()->prepare("SELECT id FROM customers WHERE phone=? LIMIT 1");
-      $stmt->execute([$phone]);
-      if ($stmt->fetch()) {
-        throw new Exception('Nomor telepon sudah terdaftar.');
-      }
+      validate_customer_email($email);
       if (strlen($password) < 6) {
         throw new Exception('Password minimal 6 karakter.');
       }
       if ($password !== $password2) {
         throw new Exception('Konfirmasi password tidak cocok.');
       }
-      if (!in_array($gender, ['male', 'female', 'other'], true)) {
-        throw new Exception('Pilih jenis kelamin.');
-      }
-      $birth = DateTimeImmutable::createFromFormat('Y-m-d', $birthDate);
-      if (!$birth) throw new Exception('Tanggal lahir tidak valid.');
+      validate_customer_demographics($gender, $birthDate);
 
       if (!$recaptchaConfigured) {
         log_registration_recaptcha_error('server', [
@@ -149,19 +150,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         throw new Exception('Verifikasi reCAPTCHA gagal.');
       }
 
-      $hash = password_hash($password, PASSWORD_DEFAULT);
-      $stmt = db()->prepare("INSERT INTO customers (name, username, email, phone, password_hash, gender, birth_date) VALUES (?,?,?,?,?,?,?)");
-      $stmt->execute([$name, $username, $email, $phone, $hash, $gender, $birthDate]);
-      $customerId = (int)db()->lastInsertId();
-
-      $stmt = db()->prepare("SELECT * FROM customers WHERE id=? LIMIT 1");
-      $stmt->execute([$customerId]);
-      $row = $stmt->fetch();
-      if ($row) {
-        customer_create_session($row);
+      unset($_SESSION['customer_registration']);
+      $data = compact('name', 'username', 'email', 'phone', 'gender', 'birthDate');
+      $data['hash'] = password_hash($password, PASSWORD_DEFAULT);
+      $registered = register_customer_profile($data);
+      if ($registered) {
+        customer_create_session($registered);
+        redirect(base_url('customer.php'));
       }
-      $ok = 'Pendaftaran berhasil. Selamat datang!';
-      redirect(base_url('customer.php'));
+      send_customer_email_code('customer_registration', $email, $data);
+      $ok = 'Masukkan kode verifikasi yang dikirim ke email Anda.';
     }
   } catch (Throwable $e) {
     $err = $e->getMessage();
@@ -221,17 +219,36 @@ $loginBackgroundVideoMime = $loginBackgroundVideoExt === 'webm' ? 'video/webm' :
           <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
           <input type="hidden" name="action" value="login">
           <div class="row">
-            <label>Username</label>
-            <input name="username" autocomplete="username" required>
+            <label>Username / Email
+              <input name="username" autocomplete="username" value="<?php echo e($username); ?>" required>
+            </label>
           </div>
           <div class="row">
             <label>Password</label>
             <input type="password" name="password" autocomplete="current-password" required>
           </div>
+          <?php if ($chooseAccount): ?>
+            <div class="row"><label>Jenis akun
+              <select name="account_type" required>
+                <option value="">Pilih jenis akun</option>
+                <option value="employee">Pegawai</option>
+                <option value="customer">Pelanggan</option>
+              </select>
+            </label></div>
+          <?php endif; ?>
+          <label class="checkbox-row"><input type="checkbox" name="remember_me" value="1"> Ingat login pegawai di perangkat pribadi</label>
           <button class="btn" type="submit" style="width:100%">Masuk</button>
         </form>
-        <div style="margin-top:10px"><small><a href="<?php echo e(base_url('adm.php')); ?>">Tetap gunakan login admin lama (adm.php)</a> bila diperlukan aplikasi Android.</small></div>
+        <div style="margin-top:10px"><small><a href="<?php echo e(base_url('recovery.php')); ?>">Pemulihan akun pegawai</a></small></div>
       <?php else: ?>
+        <?php if (!empty($_SESSION['customer_registration'])): ?>
+          <form method="post">
+            <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
+            <input type="hidden" name="action" value="confirm_register">
+            <div class="row"><label>Kode verifikasi email <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label></div>
+            <button class="btn" type="submit">Verifikasi pendaftaran</button>
+          </form>
+        <?php endif; ?>
         <form method="post" class="customer-register">
           <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
           <input type="hidden" name="action" value="register">
