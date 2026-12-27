@@ -4,6 +4,7 @@ require_once __DIR__ . '/core/functions.php';
 require_once __DIR__ . '/core/security.php';
 require_once __DIR__ . '/core/auth.php';
 require_once __DIR__ . '/core/csrf.php';
+require_once __DIR__ . '/core/customer_profile.php';
 require_once __DIR__ . '/lib/upload_secure.php';
 
 start_secure_session();
@@ -25,6 +26,7 @@ $ok = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   csrf_check();
+  $upload = null;
   try {
     $username = trim($_POST['username'] ?? '');
     $name = trim($_POST['name'] ?? '');
@@ -32,10 +34,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       throw new Exception('Username dan nama wajib diisi.');
     }
 
-    $stmt = db()->prepare("SELECT id FROM users WHERE username=? AND id<>? LIMIT 1");
-    $stmt->execute([$username, $userId]);
-    if ($stmt->fetch()) {
-      throw new Exception('Username sudah digunakan.');
+    $usernameChanged = $username !== $user['username'];
+    if ($usernameChanged) {
+      ensure_customer_username_schema();
+      if (!is_valid_username($username)) throw new InvalidArgumentException('Format username tidak valid.');
+      if (username_exists_anywhere($username, 'internal', $userId)) {
+        throw new InvalidArgumentException('Username sudah digunakan.');
+      }
     }
 
     $avatarPath = $user['avatar_path'] ?? null;
@@ -43,22 +48,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $upload = upload_secure($_FILES['avatar'], 'image');
       if (empty($upload['ok'])) throw new Exception($upload['error'] ?? 'Gagal mengunggah foto profil.');
 
-      if (!empty($avatarPath)) {
-        if (upload_is_legacy_path($avatarPath)) {
-          $old = __DIR__ . '/' . $avatarPath;
-          if (file_exists($old)) {
-            @unlink($old);
-          }
-        } else {
-          upload_secure_delete($avatarPath, 'image');
-        }
-      }
       $avatarPath = $upload['name'];
     }
 
-    $stmt = db()->prepare("UPDATE users SET username=?, name=?, avatar_path=? WHERE id=?");
-    $stmt->execute([$username, $name, $avatarPath, $userId]);
+    with_customer_identity_lock(static function (PDO $db) use ($usernameChanged, $username, $name, $avatarPath, $userId): void {
+      if ($usernameChanged && username_exists_anywhere($username, 'internal', $userId)) {
+        throw new InvalidArgumentException('Username sudah digunakan.');
+      }
+      $db->prepare('UPDATE users SET username=?, name=?, avatar_path=? WHERE id=?')
+        ->execute([$username, $name, $avatarPath, $userId]);
+    });
 
+    $oldAvatar = $user['avatar_path'] ?? null;
+    if ($oldAvatar && $avatarPath !== $oldAvatar) {
+      if (upload_is_legacy_path($oldAvatar)) {
+        $old = __DIR__ . '/' . $oldAvatar;
+        if (is_file($old)) @unlink($old);
+      } else {
+        upload_secure_delete($oldAvatar, 'image');
+      }
+    }
     $user['username'] = $username;
     $user['name'] = $name;
     $user['avatar_path'] = $avatarPath;
@@ -69,6 +78,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     $ok = 'Profil berhasil diperbarui.';
   } catch (Throwable $e) {
+    if (!empty($upload['ok']) && $upload['name'] !== ($user['avatar_path'] ?? null)) {
+      upload_secure_delete($upload['name'], 'image');
+    }
     $err = $e->getMessage();
   }
 }
