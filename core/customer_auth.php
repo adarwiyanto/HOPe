@@ -83,21 +83,13 @@ function username_exists_anywhere(string $username, ?string $ignoreType = null, 
     return false;
   }
 
-  $stmt = db()->prepare("SELECT id FROM users WHERE LOWER(username)=? LIMIT 1");
-  $stmt->execute([$normalized]);
-  $internal = $stmt->fetch();
-  if ($internal && !($ignoreType === 'internal' && (int)$internal['id'] === $ignoreId)) {
-    return true;
-  }
+  $stmt = db()->prepare("SELECT 1 FROM users WHERE LOWER(username)=? AND id<>? LIMIT 1");
+  $stmt->execute([$normalized, $ignoreType === 'internal' ? $ignoreId : 0]);
+  if ($stmt->fetchColumn()) return true;
 
-  $stmt = db()->prepare("SELECT id FROM customers WHERE LOWER(username)=? LIMIT 1");
-  $stmt->execute([$normalized]);
-  $customer = $stmt->fetch();
-  if ($customer && !($ignoreType === 'customer' && (int)$customer['id'] === $ignoreId)) {
-    return true;
-  }
-
-  return false;
+  $stmt = db()->prepare("SELECT 1 FROM customers WHERE LOWER(username)=? AND id<>? LIMIT 1");
+  $stmt->execute([$normalized, $ignoreType === 'customer' ? $ignoreId : 0]);
+  return (bool)$stmt->fetchColumn();
 }
 
 function find_account_by_username(string $username): ?array {
