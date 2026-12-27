@@ -4,7 +4,7 @@ require_once __DIR__ . '/core/db.php';
 require_once __DIR__ . '/core/functions.php';
 require_once __DIR__ . '/core/security.php';
 require_once __DIR__ . '/core/csrf.php';
-require_once __DIR__ . '/core/customer_auth.php';
+require_once __DIR__ . '/core/customer_profile.php';
 start_secure_session();
 
 ensure_owner_role();
@@ -58,17 +58,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!is_valid_username($username)) throw new Exception('Format username tidak valid.');
     if ($p1 === '' || $p1 !== $p2) throw new Exception('Password tidak cocok.');
 
-    if (username_exists_anywhere($username)) throw new Exception('Username sudah dipakai.');
-
     $role = (string)($invite['role'] ?? 'user');
     if (!in_array($role, ['admin', 'user', 'owner', 'pegawai', 'manager', 'kasir', 'gudang'], true)) $role = 'user';
     $hash = password_hash($p1, PASSWORD_DEFAULT);
     $email = (string)($invite['email'] ?? '');
-    $stmt = db()->prepare("INSERT INTO users (username,email,name,role,password_hash) VALUES (?,?,?,?,?)");
-    $stmt->execute([$username, $email, $name, $role, $hash]);
-
-    $stmt = db()->prepare("UPDATE user_invites SET used_at=NOW() WHERE id=?");
-    $stmt->execute([(int)$invite['id']]);
+    with_customer_identity_lock(static function (PDO $db) use ($invite, $username, $email, $name, $role, $hash): void {
+      $db->beginTransaction();
+      try {
+        $stmt = $db->prepare('UPDATE user_invites SET used_at=NOW() WHERE id=? AND used_at IS NULL AND (expires_at IS NULL OR expires_at>NOW())');
+        $stmt->execute([(int)$invite['id']]);
+        if (!$stmt->rowCount()) throw new RuntimeException('Undangan tidak valid atau sudah kedaluwarsa.');
+        if (username_exists_anywhere($username)) throw new RuntimeException('Username sudah dipakai.');
+        if (employee_email_exists(strtolower($email))) throw new RuntimeException('Email sudah dipakai akun pegawai.');
+        $db->prepare('INSERT INTO users (username,email,name,role,password_hash) VALUES (?,?,?,?,?)')
+          ->execute([$username, $email, $name, $role, $hash]);
+        $db->commit();
+      } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
+      }
+    });
     $ok = 'Akun berhasil dibuat. Silakan login.';
   } catch (Throwable $e) {
     $err = $e->getMessage();
