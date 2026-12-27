@@ -163,7 +163,7 @@ $customCss = setting('custom_css', '');
       </div>
 
       <div class="card" style="margin-top:16px">
-        <h3 style="margin-top:0">Google reCAPTCHA</h3>
+        <h3 style="margin-top:0">reCAPTCHA Pendaftaran Customer</h3>
         <form method="post">
           <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
           <input type="hidden" name="action" value="recaptcha">
@@ -173,11 +173,11 @@ $customCss = setting('custom_css', '');
           </div>
           <div class="row">
             <label>Secret Key</label>
-            <input name="recaptcha_secret_key" value="<?php echo e($_POST['recaptcha_secret_key'] ?? $recaptchaSecretKey); ?>">
+            <input type="password" name="recaptcha_secret_key" value="<?php echo e($_POST['recaptcha_secret_key'] ?? $recaptchaSecretKey); ?>">
           </div>
           <button class="btn" type="submit">Simpan reCAPTCHA</button>
         </form>
-        <p><small>Gunakan kunci reCAPTCHA v3 (score-based) terbaru dari Google.</small></p>
+        <p><small>Gunakan pasangan kunci Google reCAPTCHA v2 dengan checkbox “Saya bukan robot”.</small></p>
       </div>
 
       <div class="card" style="margin-top:16px">

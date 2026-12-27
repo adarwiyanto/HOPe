@@ -36,8 +36,7 @@ $activeTab = ($_GET['tab'] ?? 'login') === 'register' ? 'register' : 'login';
 
 $recaptchaSiteKey = setting('recaptcha_site_key', '');
 $recaptchaSecretKey = setting('recaptcha_secret_key', '');
-$recaptchaAction = 'customer_register';
-$recaptchaMinScore = 0.5;
+$recaptchaConfigured = $recaptchaSiteKey !== '' && $recaptchaSecretKey !== '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   csrf_check();
@@ -47,7 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $reason = $_POST['reason'] ?? '';
     if (!in_array($reason, [
       'browser_script_load_failed', 'browser_script_not_ready',
-      'browser_execute_failed', 'browser_empty_token',
+      'browser_widget_render_failed', 'browser_widget_error', 'browser_token_expired',
     ], true)) {
       http_response_code(400);
       exit;
@@ -131,8 +130,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
       $birth = DateTimeImmutable::createFromFormat('Y-m-d', $birthDate);
       if (!$birth) throw new Exception('Tanggal lahir tidak valid.');
 
-      if ($recaptchaSecretKey === '') {
-        log_registration_recaptcha_error('server', ['reason' => 'missing_secret_key']);
+      if (!$recaptchaConfigured) {
+        log_registration_recaptcha_error('server', [
+          'reason' => $recaptchaSiteKey === '' ? 'missing_site_key' : 'missing_secret_key',
+        ]);
         throw new Exception('reCAPTCHA belum diatur oleh admin.');
       }
       $recaptchaToken = $_POST['g-recaptcha-response'] ?? '';
@@ -140,8 +141,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         is_string($recaptchaToken) ? $recaptchaToken : '',
         $recaptchaSecretKey,
         $_SERVER['REMOTE_ADDR'] ?? '',
-        $recaptchaAction,
-        $recaptchaMinScore,
+        '',
+        0.0,
         $recaptchaDiagnostic
       )) {
         log_registration_recaptcha_error('server', $recaptchaDiagnostic);
@@ -252,12 +253,13 @@ $loginBackgroundVideoMime = $loginBackgroundVideoExt === 'webm' ? 'video/webm' :
             </div>
             <div class="row"><label>Tanggal Lahir</label><input name="birth_date" type="date" required></div>
           </div>
-          <?php if (!empty($recaptchaSiteKey)): ?>
-            <input type="hidden" name="g-recaptcha-response" id="recaptcha-register-token">
+          <?php if ($recaptchaConfigured): ?>
+            <div id="recaptcha-register-widget" data-sitekey="<?php echo e($recaptchaSiteKey); ?>"></div>
+            <div id="recaptcha-register-status" role="status" hidden></div>
           <?php else: ?>
             <div class="card" style="margin-top:12px;border-color:rgba(251,113,133,.35);background:rgba(251,113,133,.10)">reCAPTCHA belum disetting. Hubungi admin.</div>
           <?php endif; ?>
-          <button class="btn" type="submit" style="margin-top:10px" <?php echo $recaptchaSiteKey === '' ? 'disabled' : ''; ?>>Daftar Customer</button>
+          <button class="btn" type="submit" style="margin-top:10px" <?php echo !$recaptchaConfigured ? 'disabled' : ''; ?>>Daftar Customer</button>
         </form>
       <?php endif; ?>
     </div>
@@ -265,20 +267,20 @@ $loginBackgroundVideoMime = $loginBackgroundVideoExt === 'webm' ? 'video/webm' :
 
   </div>
 
-  <?php if ($activeTab === 'register' && !empty($recaptchaSiteKey)): ?>
-    <script id="recaptcha-register-script" defer src="https://www.google.com/recaptcha/api.js?render=<?php echo e($recaptchaSiteKey); ?>"></script>
+  <?php if ($activeTab === 'register' && $recaptchaConfigured): ?>
     <script nonce="<?php echo e(csp_nonce()); ?>">
       (function () {
         const form = document.querySelector('.customer-register');
-        const tokenInput = document.getElementById('recaptcha-register-token');
-        if (!form || !tokenInput) return;
-        const siteKey = '<?php echo e($recaptchaSiteKey); ?>';
-        const action = '<?php echo e($recaptchaAction); ?>';
-        let scriptLoadFailed = false;
-        let submitting = false;
-        document.getElementById('recaptcha-register-script').addEventListener('error', function () {
-          scriptLoadFailed = true;
-        });
+        const widget = document.getElementById('recaptcha-register-widget');
+        const status = document.getElementById('recaptcha-register-status');
+        if (!form || !widget || !status) return;
+        let widgetId = null;
+        let loadFailure = '';
+
+        function showStatus(message) {
+          status.textContent = message;
+          status.hidden = message === '';
+        }
 
         function reportFailure(reason) {
           const body = new URLSearchParams({
@@ -289,35 +291,52 @@ $loginBackgroundVideoMime = $loginBackgroundVideoExt === 'webm' ? 'video/webm' :
           fetch(form.action, { method: 'POST', body: body, keepalive: true }).catch(function () {});
         }
 
-        form.addEventListener('submit', function (event) {
-          event.preventDefault();
-          if (submitting) return;
-          if (!window.grecaptcha || typeof window.grecaptcha.ready !== 'function') {
-            reportFailure(scriptLoadFailed ? 'browser_script_load_failed' : 'browser_script_not_ready');
-            alert('reCAPTCHA belum siap. Coba lagi.');
-            return;
+        function reportLoadFailure(reason) {
+          loadFailure = reason;
+          reportFailure(reason);
+          showStatus('reCAPTCHA gagal dimuat. Muat ulang halaman dan coba lagi.');
+        }
+
+        window.renderCustomerRegistrationRecaptcha = function () {
+          try {
+            widgetId = window.grecaptcha.render(widget, {
+              sitekey: widget.dataset.sitekey,
+              size: widget.clientWidth < 304 ? 'compact' : 'normal',
+              callback: function () { showStatus(''); },
+              'expired-callback': function () {
+                reportFailure('browser_token_expired');
+                showStatus('Verifikasi kedaluwarsa. Centang kembali kotak “Saya bukan robot”.');
+              },
+              'error-callback': function () {
+                reportFailure('browser_widget_error');
+                showStatus('Verifikasi gagal. Periksa koneksi dan coba lagi.');
+              }
+            });
+          } catch {
+            reportLoadFailure('browser_widget_render_failed');
           }
-          submitting = true;
-          window.grecaptcha.ready(async function () {
-            let token;
-            try {
-              token = await window.grecaptcha.execute(siteKey, { action: action });
-            } catch {
-              submitting = false;
-              reportFailure('browser_execute_failed');
-              alert('Verifikasi reCAPTCHA gagal.');
-              return;
+        };
+
+        form.addEventListener('submit', function (event) {
+          if (widgetId === null) {
+            event.preventDefault();
+            if (!loadFailure) {
+              reportFailure('browser_script_not_ready');
+              showStatus('reCAPTCHA belum siap. Coba lagi.');
             }
-            if (!token) {
-              submitting = false;
-              reportFailure('browser_empty_token');
-              alert('Verifikasi reCAPTCHA gagal.');
-              return;
-            }
-            tokenInput.value = token;
-            form.submit();
-          });
+          } else if (!window.grecaptcha.getResponse(widgetId)) {
+            event.preventDefault();
+            showStatus('Centang kotak “Saya bukan robot” sebelum mendaftar.');
+          }
         });
+
+        const script = document.createElement('script');
+        script.src = 'https://www.google.com/recaptcha/api.js?onload=renderCustomerRegistrationRecaptcha&render=explicit&hl=id';
+        script.async = true;
+        script.addEventListener('error', function () {
+          reportLoadFailure('browser_script_load_failed');
+        });
+        document.head.appendChild(script);
       })();
     </script>
   <?php endif; ?>
