@@ -135,7 +135,7 @@ function rollback_sale_stock(string $transactionCode, int $userId, string $reaso
   $items = fetch_sale_version_items($transactionCode, true);
   if (!$items) throw new Exception('Transaksi lama tidak ditemukan.');
   $ledger = db()->prepare("SELECT SUM(qty_out) FROM stock_ledger
-    WHERE ref_table='sales' AND ref_id=? AND trans_type IN ('pos_sale','sale_revision_apply')");
+    WHERE ref_table='sales' AND ref_id=? AND trans_type IN ('admin_sale','pos_sale','sale_revision_apply')");
   foreach ($items as $it) {
     $ledger->execute([$it['id']]);
     $quantity = $ledger->fetchColumn();
@@ -308,7 +308,7 @@ function revise_sale_transaction(string $sourceTransactionCode, array $payload, 
             $oldItems[0]['pos_occurred_at_ms'], $newId]);
       }
     }
-    if (!empty($oldItems[0]['order_id'])) {
+    if (!empty($oldItems[0]['order_id']) || !empty($oldItems[0]['customer_id'])) {
       $original = $oldItems[0];
       $db->prepare("UPDATE sales SET order_id=?, customer_id=?, loyalty_points_earned=?, loyalty_points_redeemed=?,
         loyalty_remainder_before=?, loyalty_remainder_after=? WHERE transaction_code=?")

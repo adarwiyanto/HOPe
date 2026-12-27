@@ -480,7 +480,7 @@ if ($role === 'admin') {
   $stmt = db()->prepare("
     SELECT COUNT(*) c, COALESCE(SUM(total),0) s
     FROM sales
-    WHERE sold_at >= ? AND sold_at < ? AND return_reason IS NULL
+    WHERE is_active_revision=1 AND sold_at >= ? AND sold_at < ? AND return_reason IS NULL
   ");
   $stmt->execute([$todayStartStr, $todayEndStr]);
   $row = $stmt->fetch();
@@ -488,7 +488,7 @@ if ($role === 'admin') {
   $stmt = db()->prepare("
     SELECT COUNT(*) c
     FROM sales
-    WHERE COALESCE(returned_at, sold_at) >= ?
+    WHERE is_active_revision=1 AND COALESCE(returned_at, sold_at) >= ?
       AND COALESCE(returned_at, sold_at) < ?
       AND return_reason IS NOT NULL
   ");
@@ -498,7 +498,7 @@ if ($role === 'admin') {
   $stmt = db()->prepare("
     SELECT COUNT(*) c
     FROM sales
-    WHERE sold_at >= ?
+    WHERE is_active_revision=1 AND sold_at >= ?
       AND sold_at < ?
       AND return_reason IS NULL
       AND payment_method != 'cash'
@@ -518,7 +518,7 @@ if ($role === 'admin') {
     SELECT s.*, p.name product_name
     FROM sales s
     JOIN products p ON p.id = s.product_id
-    WHERE s.return_reason IS NOT NULL
+    WHERE s.is_active_revision=1 AND s.return_reason IS NOT NULL
     ORDER BY COALESCE(s.returned_at, s.sold_at) DESC
     LIMIT 5
   ");
@@ -540,7 +540,7 @@ if ($role === 'owner') {
   $stmt = db()->prepare("
     SELECT COUNT(*) c, COALESCE(SUM(total),0) s
     FROM sales
-    WHERE sold_at >= ? AND sold_at < ? AND return_reason IS NULL
+    WHERE is_active_revision=1 AND sold_at >= ? AND sold_at < ? AND return_reason IS NULL
   ");
   $stmt->execute([$todayStartStr, $todayEndStr]);
   $todayRow = $stmt->fetch();
@@ -554,7 +554,7 @@ if ($role === 'owner') {
   $stmt = db()->prepare("
     SELECT COUNT(*) c
     FROM sales
-    WHERE COALESCE(returned_at, sold_at) >= ?
+    WHERE is_active_revision=1 AND COALESCE(returned_at, sold_at) >= ?
       AND COALESCE(returned_at, sold_at) < ?
       AND return_reason IS NOT NULL
   ");
@@ -564,7 +564,7 @@ if ($role === 'owner') {
   $stmt = db()->prepare("
     SELECT payment_method, COUNT(*) c, COALESCE(SUM(total),0) s
     FROM sales
-    WHERE sold_at >= ? AND sold_at < ? AND return_reason IS NULL
+    WHERE is_active_revision=1 AND sold_at >= ? AND sold_at < ? AND return_reason IS NULL
     GROUP BY payment_method
     ORDER BY s DESC
   ");
@@ -587,7 +587,7 @@ if ($role === 'owner') {
   $stmt = db()->prepare("
     SELECT DATE(sold_at) d, COALESCE(SUM(total),0) s
     FROM sales
-    WHERE sold_at >= ? AND sold_at < ? AND return_reason IS NULL
+    WHERE is_active_revision=1 AND sold_at >= ? AND sold_at < ? AND return_reason IS NULL
     GROUP BY DATE(sold_at)
     ORDER BY d ASC
   ");
@@ -611,7 +611,7 @@ if ($role === 'owner') {
     SELECT p.name, SUM(s.qty) qty, COALESCE(SUM(s.total),0) omzet
     FROM sales s
     JOIN products p ON p.id = s.product_id
-    WHERE s.sold_at >= ? AND s.sold_at < ? AND s.return_reason IS NULL
+    WHERE s.is_active_revision=1 AND s.sold_at >= ? AND s.sold_at < ? AND s.return_reason IS NULL
     GROUP BY s.product_id
     ORDER BY qty DESC
     LIMIT 5

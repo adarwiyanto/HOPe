@@ -6,6 +6,7 @@ require_once __DIR__ . '/../core/permissions.php';
 require_once __DIR__ . '/../core/pos_android_devices.php';
 require_once __DIR__ . '/../core/pos_android_sync.php';
 require_once __DIR__ . '/../core/sales_revision.php';
+require_once __DIR__ . '/../core/sale_cancellation.php';
 require_once __DIR__ . '/../core/pos_daily_report.php';
 require_once __DIR__ . '/../lib/upload_secure.php';
 
@@ -109,6 +110,7 @@ function pos_android_operation(PDO $db, array $grant, string $id, string $hash, 
       pos_android_require($previous && hash_equals($previous['payload_hash'], $hash)
         && $previous['device_id'] === $grant['device_id'] && (int)$previous['user_id'] === (int)$grant['user_id']
         && (int)$previous['branch_id'] === (int)$grant['branch_id'], 409, 'IDEMPOTENCY_CONFLICT');
+      // Owner cancellation preserves this receipt so a retry cannot post the sale again.
       $db->commit();
       return $previous['transaction_code'];
     }
@@ -146,10 +148,19 @@ function pos_android_checkout(PDO $db, array $grant, array $input, string $raw):
   // Preserve the receipt code and payload digest of the cash pilot.
   $code = 'POS-' . strtoupper(str_replace('-', '', $id));
   $proof = null;
+  ensure_sale_cancellation_schema($db);
   try {
     $result = pos_android_operation($db, $grant, $id, hash('sha256', $raw), $code,
       function () use ($db, $grant, $code, $branchId, $userId, $time, $lines, $rewards,
         $tender, $total, $method, $orderId, $input, &$proof): string {
+        // A cancellation remains authoritative even if the operation receipt was lost.
+        $sale = $db->prepare('SELECT id FROM sales WHERE transaction_code=? LIMIT 1 FOR UPDATE');
+        $sale->execute([$code]);
+        pos_android_require(!$sale->fetchColumn(), 409, 'IDEMPOTENCY_CONFLICT');
+        $cancelled = $db->prepare('SELECT 1 FROM sale_cancellations WHERE transaction_code=?');
+        $cancelled->execute([$code]);
+        pos_android_require(!$cancelled->fetchColumn(), 409, 'SALE_CANCELLED');
+
         $saleTime = intdiv($time, 1000);
         $window = $db->prepare("SELECT 1 FROM pos_android_grants WHERE device_id=? AND user_id=? AND branch_id=?
           AND issued_at<=? AND offline_until>=? LIMIT 1");

@@ -7,6 +7,7 @@ require_once __DIR__ . '/../core/csrf.php';
 require_once __DIR__ . '/../core/inventory.php';
 require_once __DIR__ . '/../core/permissions.php';
 require_once __DIR__ . '/../core/sales_revision.php';
+require_once __DIR__ . '/../core/sale_cancellation.php';
 require_once __DIR__ . '/../lib/upload_secure.php';
 
 start_secure_session();
@@ -18,9 +19,11 @@ ensure_sales_loyalty_columns();
 ensure_inventory_module_schema();
 ensure_roles_permissions_schema();
 ensure_sales_revision_schema();
+ensure_sale_cancellation_schema(db());
 
 $err = '';
-$ok = '';
+$ok = (string)($_SESSION['sale_cancellation_notice'] ?? '');
+unset($_SESSION['sale_cancellation_notice']);
 $me = current_user();
 $isOwner = current_user_is_owner();
 $isAdmin = current_user_role_key() === 'admin';
@@ -45,69 +48,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
   try {
     if ($action === 'delete') {
       if (!$isOwner) {
+        http_response_code(403);
         throw new Exception('Hanya owner yang bisa menghapus transaksi.');
       }
-      if ($transactionCode !== '' && strpos($transactionCode, 'LEGACY-') !== 0) {
-        $db = db();
-        $db->beginTransaction();
-        try {
-          $stmt = $db->prepare("SELECT * FROM sales WHERE transaction_code=? FOR UPDATE");
-          $stmt->execute([$transactionCode]);
-          $saleRows = $stmt->fetchAll();
-          if (!$saleRows) {
-            throw new Exception('Transaksi tidak ditemukan.');
-          }
-
-          $customerId = 0;
-          $pointsEarned = 0;
-          $pointsRedeemed = 0;
-          $remainderBefore = null;
-          foreach ($saleRows as $row) {
-            if ($customerId <= 0 && !empty($row['customer_id'])) $customerId = (int)$row['customer_id'];
-            $pointsEarned = max($pointsEarned, (int)($row['loyalty_points_earned'] ?? 0));
-            $pointsRedeemed = max($pointsRedeemed, (int)($row['loyalty_points_redeemed'] ?? 0));
-            if ($remainderBefore === null && $row['loyalty_remainder_before'] !== null) {
-              $remainderBefore = (int)$row['loyalty_remainder_before'];
-            }
-          }
-
-          if ($customerId > 0 && ($pointsEarned > 0 || $pointsRedeemed > 0 || $remainderBefore !== null)) {
-            $pointDelta = $pointsRedeemed - $pointsEarned;
-            if ($remainderBefore !== null) {
-              $stmt = $db->prepare("
-                UPDATE customers
-                SET loyalty_points = GREATEST(0, loyalty_points + ?), loyalty_remainder = ?
-                WHERE id = ?
-              ");
-              $stmt->execute([$pointDelta, $remainderBefore, $customerId]);
-            } else {
-              $stmt = $db->prepare("
-                UPDATE customers
-                SET loyalty_points = GREATEST(0, loyalty_points + ?)
-                WHERE id = ?
-              ");
-              $stmt->execute([$pointDelta, $customerId]);
-            }
-          }
-
-          $stmt = $db->prepare("SELECT DISTINCT payment_proof_path FROM sales WHERE transaction_code=?");
-          $stmt->execute([$transactionCode]);
-          foreach ($stmt->fetchAll() as $row) {
-            if (!empty($row['payment_proof_path'])) {
-              upload_secure_delete((string)$row['payment_proof_path'], 'image');
-            }
-          }
-          $stmt = $db->prepare("DELETE FROM sales WHERE transaction_code=?");
-          $stmt->execute([$transactionCode]);
-          $db->commit();
-        } catch (Throwable $e) {
-          if ($db->inTransaction()) $db->rollBack();
-          throw $e;
-        }
-      } else {
-        if ($legacySaleId <= 0) throw new Exception('Transaksi tidak ditemukan.');
-        $stmt = db()->prepare("DELETE FROM sales WHERE id=?");
-        $stmt->execute([$legacySaleId]);
+      $result = cancel_owner_sale(db(), $transactionCode, $legacySaleId, (int)$me['id']);
+      $_SESSION['sale_cancellation_notice'] = 'Transaksi ' . $result['code'] . ' dibatalkan.';
+      if ($result['review']) {
+        $_SESSION['sale_cancellation_notice'] .= ' Riwayat poin perlu diperiksa untuk koreksi manual.';
       }
       redirect(base_url('admin/sales.php'));
     }
@@ -250,7 +197,8 @@ if ($startDate && $endDate) {
 }
 
 $stmt = db()->prepare("SELECT
-    s.transaction_code AS tx_code,
+    COALESCE(NULLIF(s.transaction_code,''), s.base_sale_code) AS tx_code,
+    MIN(s.id) AS id,
     s.base_sale_code,
     MIN(s.sold_at) AS sold_at,
     SUM(s.total) AS total_amount,
@@ -296,6 +244,8 @@ $historyRows = $historyBaseCode !== '' ? sale_revision_history($historyBaseCode)
 $editItems = $editCode !== '' ? fetch_sale_version_items($editCode) : [];
 $editHeader = $editItems ? sale_version_header($editItems) : [];
 
+$pointReviews = $isOwner ? db()->query("SELECT transaction_code, customer_id, cancelled_at
+  FROM sale_cancellations WHERE needs_points_review=1 ORDER BY cancelled_at DESC LIMIT 100")->fetchAll() : [];
 $customCss = setting('custom_css', '');
 ?>
 <!doctype html><html><head>
@@ -304,6 +254,19 @@ $customCss = setting('custom_css', '');
 <style>.badge-ok{background:rgba(52,211,153,.2);padding:4px 8px;border-radius:999px}.badge-old{background:rgba(251,146,60,.2);padding:4px 8px;border-radius:999px}.transaction-card{border:1px solid rgba(148,163,184,.3);padding:12px;border-radius:10px;margin-bottom:10px}.actions{display:flex;gap:8px;flex-wrap:wrap}</style>
 </head><body><div class="container"><?php include __DIR__ . '/partials_sidebar.php'; ?><div class="main"><div class="topbar"><button class="btn" data-toggle-sidebar type="button">Menu</button><div class="badge">Input Penjualan</div></div>
 <div class="content">
+<?php if ($ok !== ''): ?><div class="card" role="status"><?php echo e($ok); ?></div><?php endif; ?>
+<?php if ($pointReviews): ?>
+  <details class="card">
+    <summary>Pembatalan yang perlu pemeriksaan poin</summary>
+    <ul>
+      <?php foreach ($pointReviews as $review): ?>
+        <li><?php echo e($review['transaction_code']); ?> · <?php echo e($review['cancelled_at']); ?>
+          <?php if ($review['customer_id']): ?> · Pelanggan #<?php echo (int)$review['customer_id']; ?><?php endif; ?>
+        </li>
+      <?php endforeach; ?>
+    </ul>
+  </details>
+<?php endif; ?>
 <?php if ($err): ?><div class="card" style="border-color:rgba(251,113,133,.35);background:rgba(251,113,133,.10)"><?php echo e($err); ?></div><?php endif; ?>
 <?php if (!empty($_GET['ok'])): ?><div class="card" style="border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.10)">Revisi transaksi berhasil disimpan.</div><?php endif; ?>
 
@@ -354,7 +317,7 @@ $customCss = setting('custom_css', '');
 <div class="transaction-card"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><strong><?php echo e($txCode); ?></strong><br><small><?php echo e((string)$tx['sold_at']); ?></small></div><div><strong>Rp <?php echo e(format_number_id((float)$tx['total_amount'])); ?></strong></div></div>
 <div style="display:flex;gap:10px;flex-wrap:wrap"><span>Kasir: <?php echo e($tx['cashier_name'] ?? '-'); ?></span><span>Customer: <?php echo e($tx['customer_name'] ?? '-'); ?></span><span>Status Versi: <?php echo ((int)$tx['is_active_revision']===1) ? '<span class="badge-ok">Aktif</span>' : '<span class="badge-old">Arsip</span>'; ?></span><?php if ($revised): ?><span class="badge">Revised</span><?php endif; ?></div>
 <?php if ($items): ?><ul><?php foreach ($items as $it): ?><li><?php echo e($it['product_name']); ?> x <?php echo e((string)$it['qty']); ?> (Rp <?php echo e(format_number_id((float)$it['total'])); ?>)</li><?php endforeach; ?></ul><?php endif; ?>
-<div class="actions"><a class="btn" href="<?php echo e(base_url('admin/sales.php?detail=' . urlencode($txCode))); ?>">Detail</a><?php if ($canEditSale): ?><a class="btn" href="<?php echo e(base_url('admin/sales.php?edit=' . urlencode($txCode))); ?>">Edit Transaksi</a><?php endif; ?><?php if (in_array(current_user_role_key(), ['owner','admin'], true)): ?><a class="btn" href="<?php echo e(base_url('admin/sales.php?history=' . urlencode((string)$tx['base_sale_code']))); ?>">Lihat Riwayat Revisi</a><?php endif; ?><?php if ($isOwner): ?><form method="post" style="display:inline" onsubmit="return confirm('Hapus transaksi ini? Poin customer akan dikembalikan bila data loyalty tersedia.');"><input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>"><input type="hidden" name="action" value="delete"><input type="hidden" name="transaction_code" value="<?php echo e($txCode); ?>"><button class="btn" type="submit">Hapus</button></form><?php endif; ?></div>
+<div class="actions"><a class="btn" href="<?php echo e(base_url('admin/sales.php?detail=' . urlencode($txCode))); ?>">Detail</a><?php if ($canEditSale): ?><a class="btn" href="<?php echo e(base_url('admin/sales.php?edit=' . urlencode($txCode))); ?>">Edit Transaksi</a><?php endif; ?><?php if (in_array(current_user_role_key(), ['owner','admin'], true)): ?><a class="btn" href="<?php echo e(base_url('admin/sales.php?history=' . urlencode((string)$tx['base_sale_code']))); ?>">Lihat Riwayat Revisi</a><?php endif; ?><?php if ($isOwner): ?><form method="post" style="display:inline" onsubmit="return confirm('Hapus transaksi ini? Poin customer akan dikembalikan bila data loyalty tersedia.');"><input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>"><input type="hidden" name="action" value="delete"><input type="hidden" name="sale_id" value="<?php echo e((string)$tx['id']); ?>"><input type="hidden" name="transaction_code" value="<?php echo e($txCode); ?>"><button class="btn" type="submit">Hapus</button></form><?php endif; ?></div>
 </div>
 <?php endforeach; ?></div></div>
 </div></div></div>

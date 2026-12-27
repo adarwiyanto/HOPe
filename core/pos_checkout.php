@@ -199,6 +199,12 @@ function pos_post_checkout(
       ->execute([$orderId, $customer['id'], $customer['name'], $earned, $redeemed, $before, $after, $transactionCode]);
   }
 
+  if (!$customer) {
+    // A complete zero-effect snapshot distinguishes a guest sale from incomplete legacy history.
+    $db->prepare("UPDATE sales SET loyalty_remainder_before=0, loyalty_remainder_after=0 WHERE transaction_code=?")
+      ->execute([$transactionCode]);
+  }
+
   $db->prepare("UPDATE sales SET base_sale_code=?, grand_total=? WHERE transaction_code=?")
     ->execute([$transactionCode, pos_decimal($totalMinor), $transactionCode]);
 

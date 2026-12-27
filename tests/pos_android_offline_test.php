@@ -379,6 +379,58 @@ check((int)$db->query('SELECT loyalty_points FROM customers WHERE id=1')->fetchC
   && $db->query('SELECT name FROM customers WHERE id=1')->fetchColumn() === 'Koreksi Uji', 'Owner correction did not persist.');
 echo "Unified login, shared-email registration, customer profile, SMTP verification and owner permissions passed.\n";
 
+$cancelSale = ['action' => 'delete', 'transaction_code' => $paid['transaction_code']];
+$denied = $admin('/admin/sales.php', $cancelSale);
+check($denied[0] === 403, 'Non-owner sale cancellation request was not refused.');
+check($db->query("SELECT status FROM orders WHERE id=1")->fetchColumn() === 'completed', 'Non-owner cancelled a sale.');
+$owner('/admin/sales.php');
+$dashboard = '/admin/dashboard.php?range=yesterday';
+check(preg_match('~Omzet</h4>\s*<div[^>]*>Rp 7\.000,5</div>~', $owner($dashboard)[2]) === 1,
+  'Owner dashboard did not include the active checkout before cancellation.');
+$movementCount = (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn();
+$db->exec("CREATE TRIGGER fixture_cancel_failure BEFORE INSERT ON sale_cancellations FOR EACH ROW
+  SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture rollback'");
+check($owner('/admin/sales.php', $cancelSale)[0] === 200, 'Forced failure did not reach the rollback path.');
+$db->exec('DROP TRIGGER fixture_cancel_failure');
+check((int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $movementCount
+  && $db->query('SELECT status FROM orders WHERE id=1')->fetchColumn() === 'completed'
+  && (int)$db->query('SELECT loyalty_points FROM customers WHERE id=1')->fetchColumn() === 35
+  && (int)$db->query("SELECT COUNT(*) FROM production_headers WHERE status='posted'")->fetchColumn() === 1
+  && request('report', ['date' => $dayText])['summary']['net_minor'] === 700050, 'Cancellation failure left partial writes.');
+
+check($owner('/admin/sales.php', $cancelSale)[0] === 302, 'Owner could not cancel the checkout.');
+check((int)$db->query('SELECT needs_points_review FROM sale_cancellations')->fetchColumn() === 0, 'Complete point snapshots were flagged.');
+check((int)$db->query('SELECT loyalty_points FROM customers WHERE id=1')->fetchColumn() === 38
+  && (int)$db->query('SELECT loyalty_remainder FROM customers WHERE id=1')->fetchColumn() === 900, 'Cancellation reversed the wrong loyalty effects.');
+check($db->query('SELECT status FROM orders WHERE id=1')->fetchColumn() === 'cancelled'
+  && (int)$db->query("SELECT COUNT(*) FROM production_headers WHERE status='cancelled'")->fetchColumn() === 1,
+  'Linked order or production was not cancelled.');
+check((float)$db->query('SELECT SUM(qty_in-qty_out) FROM stock_ledger WHERE branch_id=1 AND product_id=31')->fetchColumn() === 100.0
+  && (float)$db->query('SELECT SUM(qty_in-qty_out) FROM stock_ledger WHERE branch_id=1 AND product_id=21')->fetchColumn() === 0.0,
+  'Cancellation did not restore BOM material and finished stock.');
+check(request('report', ['date' => $dayText])['summary']['net_minor'] === 0
+  && in_array($dayText, request('delta', ['cursor' => $saleDelta['cursor']])['report_days'], true), 'Cancellation did not update reporting.');
+check(preg_match('~Omzet</h4>\s*<div[^>]*>Rp 0(?:,0)?</div>~', $owner($dashboard)[2]) === 1,
+  'Owner dashboard still included cancelled sales or archived revisions.');
+$movementCount = (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn();
+check($owner('/admin/sales.php', $cancelSale)[0] === 200 && request('checkout', $qris, 200, $proof) === $paid,
+  'Repeat deletion or POS replay did not return the expected result.');
+$stillDeleted = $db->prepare('SELECT COUNT(*) FROM sales WHERE transaction_code=?');
+$stillDeleted->execute([$paid['transaction_code']]);
+check((int)$stillDeleted->fetchColumn() === 0 && (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $movementCount,
+  'Deletion or sync replay restored the sale or duplicated stock movements.');
+$db->prepare('DELETE FROM pos_android_operations WHERE operation_id=?')->execute([$qris['sale_id']]);
+check(request('checkout', $qris, 409, $proof)['error'] === 'SALE_CANCELLED'
+  && (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $movementCount,
+  'Cancellation marker did not protect a sale with a missing sync receipt.');
+$db->exec("INSERT INTO sales (product_id, qty, total, customer_id) VALUES (11,1,1500,1)");
+$legacy = (int)$db->lastInsertId();
+check($owner('/admin/sales.php', ['action' => 'delete', 'transaction_code' => 'LEGACY-' . $legacy, 'sale_id' => $legacy])[0] === 302,
+  'Could not cancel a legacy sale without a transaction code.');
+check((int)$db->query("SELECT COUNT(*) FROM sale_cancellations WHERE needs_points_review=1 AND customer_id=1")->fetchColumn() === 1
+  && str_contains($owner('/admin/sales.php')[2], 'LEGACY-' . $legacy), 'Incomplete legacy loyalty history was not surfaced.');
+echo "Owner cancellation, atomic rollback, BOM stock, points, sales reports and POS replay passed.\n";
+
 $db->exec("UPDATE branches SET is_active=0 WHERE id=1");
 request('delta', ['cursor' => $added['cursor']], 401);
 echo "POS Android offline integration passed (MariaDB dump baseline).\n";
