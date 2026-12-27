@@ -50,6 +50,7 @@ function ensure_roles_permissions_schema(): void {
   } catch (Throwable $e) {
   }
 
+  ensure_owner_role();
   seed_default_roles_and_permissions();
 }
 
@@ -191,7 +192,11 @@ function current_user_role_key(): string {
 }
 
 function current_user_is_owner(): bool {
-  return current_user_role_key() === 'owner';
+  $id = (int)(current_user()['id'] ?? 0);
+  if (!$id) return false;
+  $stmt = db()->prepare('SELECT COALESCE(r.role_key, u.role) FROM users u LEFT JOIN roles r ON r.id=u.role_id WHERE u.id=?');
+  $stmt->execute([$id]);
+  return normalize_role_key((string)$stmt->fetchColumn()) === 'owner';
 }
 
 function current_user_role_id(): int {

@@ -664,9 +664,18 @@ function ensure_owner_role(): void {
     $column = $stmt->fetch();
     if (!$column) return;
     $type = (string)($column['Type'] ?? '');
-    if (strpos($type, "'owner'") === false || strpos($type, "'superadmin'") !== false) {
+    if (str_starts_with($type, 'enum(')) {
+      $required = ["'owner'", "'admin'", "'manager'", "'kasir'", "'gudang'", "'user'", "'pegawai'"];
+      $missing = array_filter($required, static fn(string $role): bool => !str_contains($type, $role));
+      if ($missing) {
+        $expanded = substr($type, 0, -1) . ',' . implode(',', $missing) . ')';
+        $nullable = $column['Null'] === 'YES' ? 'NULL' : 'NOT NULL';
+        $default = $column['Default'] === null ? '' : ' DEFAULT ' . db()->quote($column['Default']);
+        db()->exec("ALTER TABLE users MODIFY role $expanded $nullable$default");
+      }
+    }
+    if (str_contains($type, "'superadmin'")) {
       db()->exec("UPDATE users SET role='owner' WHERE role='superadmin'");
-      db()->exec("ALTER TABLE users MODIFY role ENUM('owner','admin','manager','kasir','gudang','user','pegawai') NOT NULL DEFAULT 'admin'");
     }
   } catch (Throwable $e) {
     // Diamkan jika gagal agar tidak mengganggu halaman.
