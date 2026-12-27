@@ -3,7 +3,7 @@ require_once __DIR__ . '/core/db.php';
 require_once __DIR__ . '/core/functions.php';
 require_once __DIR__ . '/core/security.php';
 require_once __DIR__ . '/core/auth.php';
-require_once __DIR__ . '/core/customer_auth.php';
+require_once __DIR__ . '/core/customer_profile.php';
 require_once __DIR__ . '/core/csrf.php';
 
 start_secure_session();
@@ -27,42 +27,45 @@ $customer = customer_current();
 if ($customer) {
   $stmt = db()->prepare("SELECT * FROM customers WHERE id = ? LIMIT 1");
   $stmt->execute([(int)$customer['id']]);
-  $customer = $stmt->fetch() ?: $customer;
+  $customer = $stmt->fetch() ?: null;
 }
 
-if ($customer && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && ($_POST['action'] ?? '') === 'complete_profile') {
+if ($customer && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
   try {
     csrf_check();
-    $gender = trim((string)($_POST['gender'] ?? ''));
-    $birthDate = trim((string)($_POST['birth_date'] ?? ''));
-    if (!in_array($gender, ['male', 'female', 'other'], true)) {
-      throw new Exception('Jenis kelamin tidak valid.');
+    $action = $_POST['action'] ?? '';
+    $id = (int)$customer['id'];
+    if ($action === 'confirm_email') {
+      $data = confirm_customer_email_code('customer_profile_email', (string)($_POST['code'] ?? ''));
+      if ($data['id'] !== $id) throw new RuntimeException('Minta kode verifikasi baru.');
+      save_customer_profile($id, $data, true);
+    } elseif ($action === 'save_profile') {
+      unset($_SESSION['customer_profile_email']);
+      $data = [
+        'id' => $id,
+        'name' => trim((string)($_POST['name'] ?? '')),
+        'username' => normalize_username((string)($_POST['username'] ?? '')),
+        'phone' => trim((string)($_POST['phone'] ?? '')),
+        'email' => strtolower(trim((string)($_POST['email'] ?? ''))),
+        'gender' => (string)($_POST['gender'] ?? ''),
+        'birthDate' => (string)($_POST['birth_date'] ?? ''),
+        'previousEmail' => (string)($customer['email'] ?? ''),
+      ];
+      if (!save_customer_profile($id, $data)) {
+        send_customer_email_code('customer_profile_email', $data['email'], $data);
+        $_SESSION['customer_notice'] = 'Masukkan kode dari email baru untuk menyimpan perubahan profil.';
+        redirect(base_url('customer.php'));
+      }
+    } else {
+      throw new RuntimeException('Aksi profil tidak valid.');
     }
-    $birth = DateTimeImmutable::createFromFormat('Y-m-d', $birthDate);
-    $birthErrors = DateTimeImmutable::getLastErrors();
-    if (!$birth || ($birthErrors !== false && (($birthErrors['warning_count'] ?? 0) > 0 || ($birthErrors['error_count'] ?? 0) > 0))) {
-      throw new Exception('Tanggal lahir tidak valid.');
-    }
-    if ($birth > new DateTimeImmutable('today')) {
-      throw new Exception('Tanggal lahir tidak boleh melebihi hari ini.');
-    }
-    $stmt = db()->prepare("UPDATE customers SET gender = ?, birth_date = ? WHERE id = ? LIMIT 1");
-    $stmt->execute([$gender, $birthDate, (int)$customer['id']]);
-    $_SESSION['customer_notice'] = 'Data profil berhasil dilengkapi. Terima kasih.';
+    $_SESSION['customer_notice'] = 'Profil berhasil disimpan.';
     header('Location: ' . base_url('customer.php'));
     exit;
   } catch (Throwable $ex) {
     $err = $ex->getMessage();
   }
 }
-
-if ($customer) {
-  $stmt = db()->prepare("SELECT * FROM customers WHERE id = ? LIMIT 1");
-  $stmt->execute([(int)$customer['id']]);
-  $customer = $stmt->fetch() ?: $customer;
-}
-
-$profileIncomplete = $customer && (empty($customer['gender']) || empty($customer['birth_date']));
 
 $rewards = db()->query("
   SELECT lr.id, lr.points_required, p.name
@@ -152,13 +155,17 @@ $customCss = setting('custom_css', '');
             <div style="margin-top:10px"><a class="btn" href="<?php echo e(base_url('auth.php')); ?>">Masuk / Daftar</a></div>
           </div>
         <?php else: ?>
-          <?php if ($profileIncomplete): ?>
             <div class="card complete-profile-card" style="margin-top:16px">
-              <h3 style="margin-top:0">Lengkapi Profil</h3>
-              <p style="margin:0;color:var(--muted)">Lengkapi jenis kelamin dan tanggal lahir agar rekomendasi menu dan promo bisa lebih sesuai.</p>
+              <h3 style="margin-top:0">Edit Profil</h3>
               <form method="post" class="inline-profile-form">
                 <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
-                <input type="hidden" name="action" value="complete_profile">
+                <input type="hidden" name="action" value="save_profile">
+                <?php foreach (['name' => ['Nama', 'text', 160], 'username' => ['Username', 'text', 50], 'phone' => ['Nomor Telepon', 'tel', 30], 'email' => ['Email', 'email', 190]] as $field => [$label, $type, $length]): ?>
+                  <div class="row"><label><?php echo e($label); ?>
+                    <input name="<?php echo e($field); ?>" type="<?php echo e($type); ?>" maxlength="<?php echo $length; ?>"
+                      value="<?php echo e((string)($customer[$field] ?? '')); ?>" required>
+                  </label></div>
+                <?php endforeach; ?>
                 <div class="row">
                   <label>Jenis Kelamin</label>
                   <select name="gender" required>
@@ -174,8 +181,15 @@ $customCss = setting('custom_css', '');
                 </div>
                 <button class="btn" type="submit">Simpan Profil</button>
               </form>
+              <?php if (($_SESSION['customer_profile_email']['data']['id'] ?? null) === (int)$customer['id']): ?>
+                <form method="post" class="inline-profile-form">
+                  <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
+                  <input type="hidden" name="action" value="confirm_email">
+                  <div class="row"><label>Kode verifikasi email baru <input name="code" inputmode="numeric" autocomplete="one-time-code" required></label></div>
+                  <button class="btn" type="submit">Verifikasi dan Simpan</button>
+                </form>
+              <?php endif; ?>
             </div>
-          <?php endif; ?>
 
           <div class="customer-grid" style="margin-top:16px">
             <div class="card">

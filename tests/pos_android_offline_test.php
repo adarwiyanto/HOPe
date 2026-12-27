@@ -329,6 +329,35 @@ $duplicate('/auth.php', array_replace($register, ['username' => 'duplikat-uji', 
 check(str_contains($body, 'Email telah terdaftar') && (int)$db->query('SELECT COUNT(*) FROM customers')->fetchColumn() === 2,
   'Registration duplicated a customer after email verification.');
 
+$customer = browser();
+web_login($customer, 'pelanggan-uji', $password, '/customer.php');
+[, , $body] = $customer('/customer.php');
+check(str_contains($body, '27 poin'), 'Customer point balance is missing.');
+$profile = ['action' => 'save_profile', 'name' => 'Nama Baru', 'username' => 'nama-baru',
+  'phone' => '081244455566', 'email' => 'owner@example.test', 'gender' => 'female', 'birth_date' => '1991-03-05'];
+foreach ([
+  ['username' => 'uji-pos'], ['username' => 'pelanggan-baru'], ['phone' => '+62 813-3334-4455'],
+  ['email' => 'staff@example.test'],
+] as $collision) {
+  [$status] = $customer('/customer.php', array_replace($profile, $collision));
+  check($status === 200 && $db->query('SELECT username FROM customers WHERE id=1')->fetchColumn() === 'pelanggan-uji',
+    'Profile accepted a duplicate identity field.');
+}
+check($customer('/customer.php', $profile)[0] === 302, 'Profile edit did not save.');
+check($db->query('SELECT name FROM customers WHERE id=1')->fetchColumn() === 'Nama Baru'
+  && $db->query('SELECT username FROM customers WHERE id=1')->fetchColumn() === 'nama-baru'
+  && $db->query('SELECT phone FROM customers WHERE id=1')->fetchColumn() === '081244455566'
+  && $db->query('SELECT gender FROM customers WHERE id=1')->fetchColumn() === 'female'
+  && $db->query('SELECT birth_date FROM customers WHERE id=1')->fetchColumn() === '1991-03-05', 'Profile fields did not persist.');
+$customer('/customer.php', array_replace($profile, ['email' => 'new@example.test']));
+check($db->query('SELECT email FROM customers WHERE id=1')->fetchColumn() === 'owner@example.test', 'Email changed before verification.');
+$code = received_code('new@example.test');
+$wrong = $code === '000000' ? '111111' : '000000';
+check(str_contains($customer('/customer.php', ['action' => 'confirm_email', 'code' => $wrong])[2], 'Kode verifikasi salah'),
+  'Wrong email code was accepted.');
+check($customer('/customer.php', ['action' => 'confirm_email', 'code' => $code])[0] === 302, 'Valid email code was not accepted.');
+web_login(browser(), 'new@example.test', $password, '/customer.php');
+
 $db->exec("UPDATE branches SET is_active=0 WHERE id=1");
 request('delta', ['cursor' => $added['cursor']], 401);
 echo "POS Android offline integration passed (MariaDB dump baseline).\n";

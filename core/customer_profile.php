@@ -125,3 +125,29 @@ function register_customer_profile(array $data, bool $verified = false): ?array 
     return $stmt->fetch();
   });
 }
+
+function save_customer_profile(int $id, array $data, bool $verified = false): bool {
+  return with_customer_identity_lock(static function (PDO $db) use ($id, $data, $verified): bool {
+    $stmt = $db->prepare('SELECT email FROM customers WHERE id=?');
+    $stmt->execute([$id]);
+    $row = $stmt->fetch();
+    if (!$row || (string)$row['email'] !== $data['previousEmail']) {
+      throw new RuntimeException('Profil telah berubah. Muat ulang halaman dan coba lagi.');
+    }
+
+    validate_customer_identity($data['name'], $data['username'], $id);
+    validate_customer_phone($data['phone'], $id);
+    validate_customer_email($data['email']);
+    validate_customer_demographics($data['gender'], $data['birthDate']);
+    $changed = $data['email'] !== strtolower((string)$row['email']);
+    if ($changed && customer_email_exists($data['email'], $id)) {
+      throw new InvalidArgumentException('Email sudah digunakan pelanggan lain.');
+    }
+    if ($changed && !$verified) return false;
+
+    $db->prepare('UPDATE customers SET name=?, username=?, phone=?, email=?, gender=?, birth_date=? WHERE id=?')
+      ->execute([$data['name'], $data['username'], $data['phone'], $changed ? $data['email'] : $row['email'],
+        $data['gender'], $data['birthDate'], $id]);
+    return true;
+  });
+}
