@@ -21,7 +21,7 @@ Semua panggilan JSON menggunakan `POST /api/pos_android.php?action=<aksi>` lewat
 
 Gambar memakai `upload_url()` dan URL `download.php` untuk file upload resmi. Upload melalui form produk menghasilkan nama file baru saat gambar diganti. Jika ada gambar lama yang perlu diperbarui, unggah ulang lewat form produk agar versi cache ikut berubah. Stok yang ditampilkan perangkat adalah estimasi dalam satuan dasar dari ledger terakhir dan antrean yang masih menunggu pengiriman.
 
-`checkout` menyimpan nominal dalam satuan minor, yakni 100 per rupiah. Untuk QRIS gunakan multipart dengan JSON asli di field `payload` dan file JPG atau PNG di field `proof`. JSON membawa `proof_sha256`, sementara kode transaksi, UUID, waktu dan nominal tetap sama pada retry. Simpan tabel grant untuk validasi waktu transaksi terdahulu dan tabel operasi untuk replay permanen. UUID yang sudah berhasil dengan payload berbeda menghasilkan `IDEMPOTENCY_CONFLICT`.
+`checkout` menyimpan nominal dalam satuan minor, yakni 100 per rupiah. QRIS dan GoFood memakai nominal yang diterima sama dengan total transaksi dan dapat dikirim sebagai JSON tanpa bukti foto. API masih menerima JSON di field multipart lama, dan foto tidak diperlukan untuk memproses transaksi. Android mencoba ulang konflik bukti QRIS dengan UUID dan JSON transaksi asli. Kode transaksi, UUID, waktu, dan nominal tetap sama pada retry. Simpan tabel grant untuk validasi waktu transaksi terdahulu dan tabel operasi untuk replay permanen. UUID yang sudah berhasil dengan payload berbeda menghasilkan `IDEMPOTENCY_CONFLICT`.
 
 Pesanan pending tersedia secara global mengikuti schema website. Checkout memvalidasi versi dan jumlah minimum item pesanan, lalu menandai pesanan completed secara atomik. Checkout WebView yang sudah mengambil pesanan memakai status processing. Dua kasir bisa melihat snapshot pending yang sama saat offline, sehingga salah satu keranjang yang sudah dibayar dapat masuk rekonsiliasi `ORDER_CONFLICT`. Poin loyalty diterapkan pada pesanan sesuai aturan engine. Koreksi jumlah native memakai harga item dari versi aktif. Revisi yang terkait pesanan dan loyalty diteruskan ke penanganan di website. Retur mengikuti aturan website dengan menandai transaksi dan menguranginya dari rekap. Dampak stok dan poin pada retur mengikuti prosedur operasional website, yang belum punya posting pembalik untuk aksi retur.
 
@@ -41,10 +41,12 @@ Pesanan pending tersedia secara global mengikuti schema website. Checkout memval
 ],
 ```
 
-Angka masa berlaku grant di atas adalah contoh. `sync_seconds` harus lebih panjang daripada `offline_seconds`. Bila ada reverse proxy yang mengakhiri TLS, tambahkan `tls_proxy_ip` dengan alamat proxy yang dipercaya dan mintalah proxy menimpa `X-Forwarded-Proto`. Teruskan header `Authorization`. Konfigurasi upload PHP perlu menerima multipart lebih besar dari batas bukti 2 MB. Website dan Android harus memakai origin HTTPS yang sama agar cache foto menerima URL resmi.
+Angka masa berlaku grant di atas adalah contoh. `sync_seconds` harus lebih panjang daripada `offline_seconds`. Bila ada reverse proxy yang mengakhiri TLS, tambahkan `tls_proxy_ip` dengan alamat proxy yang dipercaya dan mintalah proxy menimpa `X-Forwarded-Proto`. Teruskan header `Authorization`. Website dan Android harus memakai origin HTTPS yang sama agar cache foto menerima URL resmi.
 
-6. Build APK staging dan perbarui tablet in-place dengan signer yang sama. Masuk kembali, cocokkan nama/jumlah produk, kategori, harga, dan foto. Buat checkout saat offline serta QRIS dengan bukti, cetak struk, restart aplikasi, sambungkan jaringan, periksa rekap dan status setiap UUID. Ulangi untuk pesanan, BOM, loyalty, revisi, dan retur. Lanjutkan rollout berbasis hasil staging dan persetujuan pemilik.
+6. Build APK staging dan perbarui tablet in-place dengan signer yang sama. Masuk kembali, cocokkan nama/jumlah produk, kategori, harga, dan foto. Buat checkout tunai, QRIS, dan GoFood saat offline, cetak struk, restart aplikasi, sambungkan jaringan, periksa rekap dan status setiap UUID. Ulangi untuk pesanan, BOM, loyalty, revisi, dan retur. Lanjutkan rollout berbasis hasil staging dan persetujuan pemilik.
 7. Untuk menghentikan penerimaan perangkat, nonaktifkan konfigurasi Android atau cabut enrolment tertentu. Pertahankan database aplikasi, tabel grant/operasi, dan upload sampai semua transaksi tertunda direkonsiliasi.
+
+Android 2.0.3 memanggil `reconcile_sales` untuk mencocokkan struk lokal yang sudah diakui server. Retur dan penghapusan di website menghapus salinan transaksi lokal saat sinkron. Deploy perubahan PHP sebelum mengandalkan sinkronisasi ini. Fitur ini memakai skema penjualan dan Room yang sudah ada.
 
 ## Pengujian lokal
 
@@ -55,4 +57,4 @@ pwsh -File tests/run_pos_android_fixture.ps1 -Dump "<dump-struktur>" -Php "<php.
 node --test android/hope-android/pos/tests/room_migration.test.cjs
 ```
 
-Runner membuat database sekali pakai di loopback, memasang migrasi dua kali, dan memakai akun serta transaksi sintetis. Uji mencakup akses perangkat, delta katalog dan tombstone, stok dan BOM, loyalty, pesanan, bukti QRIS, replay, koreksi, dan laporan asli WIB. Untuk perangkat Android gunakan `:pos:connectedDebugAndroidTest` dan checklist staging pada langkah 6.
+Runner membuat database sekali pakai di loopback, memasang migrasi dua kali, dan memakai akun serta transaksi sintetis. Uji mencakup akses perangkat, delta katalog dan tombstone, stok dan BOM, loyalty, pesanan, QRIS tanpa foto, GoFood, replay, koreksi, dan laporan asli WIB. Untuk perangkat Android gunakan `:pos:connectedDebugAndroidTest` dan checklist staging pada langkah 6.

@@ -231,7 +231,7 @@ function revise_sale_transaction(string $sourceTransactionCode, array $payload, 
     $soldAt = (string)($payload['sold_at'] ?? $oldHeader['sold_at']);
     $customerName = trim((string)($payload['customer_name'] ?? $oldHeader['customer_name']));
     $paymentMethod = trim((string)($payload['payment_method'] ?? $oldHeader['payment_method']));
-    if (!in_array($paymentMethod, ['cash','qris','transfer','card'], true)) $paymentMethod = 'cash';
+    if (!in_array($paymentMethod, ['cash','qris','gofood','transfer','card'], true)) $paymentMethod = 'cash';
     $notes = trim((string)($payload['notes'] ?? $oldHeader['notes']));
     $discount = pos_minor((string)($payload['discount_amount'] ?? 0));
     $tax = pos_minor((string)($payload['tax_amount'] ?? 0));

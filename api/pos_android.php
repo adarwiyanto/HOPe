@@ -8,7 +8,6 @@ require_once __DIR__ . '/../core/pos_android_sync.php';
 require_once __DIR__ . '/../core/sales_revision.php';
 require_once __DIR__ . '/../core/sale_cancellation.php';
 require_once __DIR__ . '/../core/pos_daily_report.php';
-require_once __DIR__ . '/../lib/upload_secure.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -142,125 +141,109 @@ function pos_android_checkout(PDO $db, array $grant, array $input, string $raw):
     && is_array($lines) && array_is_list($lines) && count($lines) <= 150
     && is_array($rewards) && array_is_list($rewards) && count($rewards) <= 50 && ($lines || $rewards)
     && is_int($orderId) && $orderId >= 0 && (!$rewards || $orderId > 0)
-    && in_array($method, ['cash', 'qris'], true) && is_int($tender) && is_int($total)
+    && in_array($method, ['cash', 'qris', 'gofood'], true) && is_int($tender) && is_int($total)
     && $total >= 0 && $tender >= $total && $tender <= 999999999999999
-    && ($method !== 'qris' || $tender === $total), 422, 'INVALID_SALE');
+    && ($method === 'cash' || $tender === $total), 422, 'INVALID_SALE');
   // Preserve the receipt code and payload digest of the cash pilot.
   $code = 'POS-' . strtoupper(str_replace('-', '', $id));
-  $proof = null;
   ensure_sale_cancellation_schema($db);
-  try {
-    $result = pos_android_operation($db, $grant, $id, hash('sha256', $raw), $code,
-      function () use ($db, $grant, $code, $branchId, $userId, $time, $lines, $rewards,
-        $tender, $total, $method, $orderId, $input, &$proof): string {
-        // A cancellation remains authoritative even if the operation receipt was lost.
-        $sale = $db->prepare('SELECT id FROM sales WHERE transaction_code=? LIMIT 1 FOR UPDATE');
-        $sale->execute([$code]);
-        pos_android_require(!$sale->fetchColumn(), 409, 'IDEMPOTENCY_CONFLICT');
-        $cancelled = $db->prepare('SELECT 1 FROM sale_cancellations WHERE transaction_code=?');
-        $cancelled->execute([$code]);
-        pos_android_require(!$cancelled->fetchColumn(), 409, 'SALE_CANCELLED');
+  $result = pos_android_operation($db, $grant, $id, hash('sha256', $raw), $code,
+    function () use ($db, $grant, $code, $branchId, $userId, $time, $lines, $rewards,
+      $tender, $total, $method, $orderId, $input): string {
+      // A cancellation remains authoritative even if the operation receipt was lost.
+      $sale = $db->prepare('SELECT id FROM sales WHERE transaction_code=? LIMIT 1 FOR UPDATE');
+      $sale->execute([$code]);
+      pos_android_require(!$sale->fetchColumn(), 409, 'IDEMPOTENCY_CONFLICT');
+      $cancelled = $db->prepare('SELECT 1 FROM sale_cancellations WHERE transaction_code=?');
+      $cancelled->execute([$code]);
+      pos_android_require(!$cancelled->fetchColumn(), 409, 'SALE_CANCELLED');
 
-        $saleTime = intdiv($time, 1000);
-        $window = $db->prepare("SELECT 1 FROM pos_android_grants WHERE device_id=? AND user_id=? AND branch_id=?
-          AND issued_at<=? AND offline_until>=? LIMIT 1");
-        $window->execute([$grant['device_id'], $userId, $branchId, $saleTime, $saleTime]);
-        pos_android_require($saleTime <= time() + 5 && (bool)$window->fetchColumn(), 409, 'OFFLINE_GRANT_MISMATCH');
-        $cart = [];
-        $expected = [];
-        foreach ($lines as $line) {
-          $pid = $line['product_id'] ?? null;
-          $qty = $line['qty'] ?? null;
-          $price = $line['unit_minor'] ?? null;
-          pos_android_require(is_int($pid) && $pid > 0 && !isset($cart[$pid]) && is_int($qty) && $qty >= 1
-            && $qty <= 999 && is_int($price) && $price >= 0 && $price <= 999999999999999, 422, 'INVALID_SALE_LINE');
-          $cart[$pid] = $qty;
-          $expected[$pid] = $line;
+      $saleTime = intdiv($time, 1000);
+      $window = $db->prepare("SELECT 1 FROM pos_android_grants WHERE device_id=? AND user_id=? AND branch_id=?
+        AND issued_at<=? AND offline_until>=? LIMIT 1");
+      $window->execute([$grant['device_id'], $userId, $branchId, $saleTime, $saleTime]);
+      pos_android_require($saleTime <= time() + 5 && (bool)$window->fetchColumn(), 409, 'OFFLINE_GRANT_MISMATCH');
+      $cart = [];
+      $expected = [];
+      foreach ($lines as $line) {
+        $pid = $line['product_id'] ?? null;
+        $qty = $line['qty'] ?? null;
+        $price = $line['unit_minor'] ?? null;
+        pos_android_require(is_int($pid) && $pid > 0 && !isset($cart[$pid]) && is_int($qty) && $qty >= 1
+          && $qty <= 999 && is_int($price) && $price >= 0 && $price <= 999999999999999, 422, 'INVALID_SALE_LINE');
+        $cart[$pid] = $qty;
+        $expected[$pid] = $line;
+      }
+      if ($orderId > 0) {
+        $order = pos_android_orders($db, $orderId, true)[0] ?? null;
+        pos_android_require($order && ($input['order_version'] ?? null) === $order['version'], 409, 'ORDER_CONFLICT');
+        $orderCart = [];
+        foreach ($order['items'] as $item) {
+          $pid = (int)$item['product_id'];
+          $orderCart[$pid] = ($orderCart[$pid] ?? 0) + (int)$item['qty'];
         }
-        if ($orderId > 0) {
-          $order = pos_android_orders($db, $orderId, true)[0] ?? null;
-          pos_android_require($order && ($input['order_version'] ?? null) === $order['version'], 409, 'ORDER_CONFLICT');
-          $orderCart = [];
-          foreach ($order['items'] as $item) {
-            $pid = (int)$item['product_id'];
-            $orderCart[$pid] = ($orderCart[$pid] ?? 0) + (int)$item['qty'];
-          }
-          foreach ($orderCart as $pid => $qty) {
-            pos_android_require(($cart[$pid] ?? 0) >= $qty, 409, 'ORDER_ITEMS_CONFLICT');
-          }
+        foreach ($orderCart as $pid => $qty) {
+          pos_android_require(($cart[$pid] ?? 0) >= $qty, 409, 'ORDER_ITEMS_CONFLICT');
         }
+      }
 
-        $products = [];
-        $calculated = 0;
-        ksort($cart, SORT_NUMERIC);
-        $query = $db->prepare("SELECT * FROM products WHERE id=? AND show_on_pos=1 FOR UPDATE");
-        foreach ($cart as $pid => $qty) {
-          $query->execute([$pid]);
-          $product = $query->fetch();
-          $line = $expected[$pid];
-          pos_android_require((bool)$product, 409, 'PRODUCT_POLICY_CONFLICT');
-          $price = pos_minor($product['price']);
-          pos_android_require($price === $line['unit_minor'], 409, 'PRICE_CONFLICT');
-          $tracked = $product['product_type'] !== 'service' && (int)$product['track_stock'] === 1;
-          pos_android_require(($line['policy_version'] ?? null) === pos_android_product_policy($product)
-            || (!$tracked && !isset($line['policy_version'])), 409, 'PRODUCT_POLICY_CONFLICT');
-          if ($tracked && $product['product_type'] === 'finished_good' && !isset($line['bom_version'])) {
-            throw new PosAndroidRequestError('BOM_CONFLICT', 409);
-          }
-          $products[$pid] = $product;
-          $calculated += $price * $qty;
-          pos_android_require($calculated <= $total, 422, 'TOTAL_MISMATCH');
+      $products = [];
+      $calculated = 0;
+      ksort($cart, SORT_NUMERIC);
+      $query = $db->prepare("SELECT * FROM products WHERE id=? AND show_on_pos=1 FOR UPDATE");
+      foreach ($cart as $pid => $qty) {
+        $query->execute([$pid]);
+        $product = $query->fetch();
+        $line = $expected[$pid];
+        pos_android_require((bool)$product, 409, 'PRODUCT_POLICY_CONFLICT');
+        $price = pos_minor($product['price']);
+        pos_android_require($price === $line['unit_minor'], 409, 'PRICE_CONFLICT');
+        $tracked = $product['product_type'] !== 'service' && (int)$product['track_stock'] === 1;
+        pos_android_require(($line['policy_version'] ?? null) === pos_android_product_policy($product)
+          || (!$tracked && !isset($line['policy_version'])), 409, 'PRODUCT_POLICY_CONFLICT');
+        if ($tracked && $product['product_type'] === 'finished_good' && !isset($line['bom_version'])) {
+          throw new PosAndroidRequestError('BOM_CONFLICT', 409);
         }
-        pos_android_require($calculated === $total, 422, 'TOTAL_MISMATCH');
-        foreach ($products as $pid => $product) {
-          if (isset($expected[$pid]['bom_version'])) {
-            $bom = pos_android_bom($db, $branchId, $pid, true)[$pid] ?? null;
-            pos_android_require($expected[$pid]['bom_version'] === ($bom['version'] ?? ''), 409, 'BOM_CONFLICT');
-          }
+        $products[$pid] = $product;
+        $calculated += $price * $qty;
+        pos_android_require($calculated <= $total, 422, 'TOTAL_MISMATCH');
+      }
+      pos_android_require($calculated === $total, 422, 'TOTAL_MISMATCH');
+      foreach ($products as $pid => $product) {
+        if (isset($expected[$pid]['bom_version'])) {
+          $bom = pos_android_bom($db, $branchId, $pid, true)[$pid] ?? null;
+          pos_android_require($expected[$pid]['bom_version'] === ($bom['version'] ?? ''), 409, 'BOM_CONFLICT');
         }
+      }
 
-        $rewardCart = [];
-        $points = [];
-        foreach ($rewards as $reward) {
-          $rid = $reward['id'] ?? null;
-          $qty = $reward['qty'] ?? null;
-          $cost = $reward['points_required'] ?? null;
-          $productId = $reward['product_id'] ?? null;
-          pos_android_require(is_int($rid) && $rid > 0 && !isset($rewardCart[$rid]) && is_int($qty) && $qty > 0
-            && $qty <= 999 && is_int($cost) && $cost >= 0 && is_int($productId) && $productId > 0, 422, 'INVALID_REWARD');
-          $rewardCart[$rid] = $qty;
-          $points[$rid] = ['cost' => $cost, 'product_id' => $productId];
+      $rewardCart = [];
+      $points = [];
+      foreach ($rewards as $reward) {
+        $rid = $reward['id'] ?? null;
+        $qty = $reward['qty'] ?? null;
+        $cost = $reward['points_required'] ?? null;
+        $productId = $reward['product_id'] ?? null;
+        pos_android_require(is_int($rid) && $rid > 0 && !isset($rewardCart[$rid]) && is_int($qty) && $qty > 0
+          && $qty <= 999 && is_int($cost) && $cost >= 0 && is_int($productId) && $productId > 0, 422, 'INVALID_REWARD');
+        $rewardCart[$rid] = $qty;
+        $points[$rid] = ['cost' => $cost, 'product_id' => $productId];
+      }
+      $posted = pos_post_checkout($db, $branchId, $userId, false, $products, $cart, $rewardCart, [],
+        $orderId, $method, null, $code, $saleTime, 'pending', $points);
+      if ($posted['total_minor'] !== $total) throw new PosAndroidRequestError('TOTAL_MISMATCH', 409);
+      $snapshot = $db->prepare("UPDATE sales s JOIN products p ON p.id=s.product_id
+        SET s.pos_product_name=p.name, s.pos_cashier_name=?, s.pos_tender=?, s.pos_occurred_at_ms=? WHERE s.transaction_code=?");
+      $snapshot->execute([$grant['cashier_name'], pos_decimal($tender), $time, $code]);
+      $snapshotName = $db->prepare("UPDATE sales SET pos_product_name=?
+        WHERE transaction_code=? AND product_id=? ORDER BY id LIMIT 1");
+      foreach ($expected as $pid => $line) {
+        $name = $line['name'] ?? null;
+        if (is_string($name) && $name !== '' && mb_strlen($name) <= 180) {
+          $snapshotName->execute([$name, $code, $pid]);
         }
-        if ($method === 'qris') {
-          $file = $_FILES['proof'] ?? [];
-          $tmp = $file['tmp_name'] ?? '';
-          $digest = $input['proof_sha256'] ?? null;
-          pos_android_require(is_string($tmp) && is_uploaded_file($tmp) && is_string($digest)
-            && hash_file('sha256', $tmp) === $digest, 422, 'QRIS_PROOF_REQUIRED');
-          $upload = upload_secure($file);
-          pos_android_require(!empty($upload['ok']), 422, 'QRIS_PROOF_INVALID');
-          $proof = $upload['name'];
-        }
-        $posted = pos_post_checkout($db, $branchId, $userId, false, $products, $cart, $rewardCart, [],
-          $orderId, $method, $proof, $code, $saleTime, 'pending', $points);
-        if ($posted['total_minor'] !== $total) throw new PosAndroidRequestError('TOTAL_MISMATCH', 409);
-        $snapshot = $db->prepare("UPDATE sales s JOIN products p ON p.id=s.product_id
-          SET s.pos_product_name=p.name, s.pos_cashier_name=?, s.pos_tender=?, s.pos_occurred_at_ms=? WHERE s.transaction_code=?");
-        $snapshot->execute([$grant['cashier_name'], pos_decimal($tender), $time, $code]);
-        $snapshotName = $db->prepare("UPDATE sales SET pos_product_name=?
-          WHERE transaction_code=? AND product_id=? ORDER BY id LIMIT 1");
-        foreach ($expected as $pid => $line) {
-          $name = $line['name'] ?? null;
-          if (is_string($name) && $name !== '' && mb_strlen($name) <= 180) {
-            $snapshotName->execute([$name, $code, $pid]);
-          }
-        }
-        return $code;
-      });
-  } catch (Throwable $error) {
-    if ($proof !== null) upload_secure_delete($proof);
-    throw $error;
-  }
+      }
+      return $code;
+    });
   return ['sale_id' => $id, 'transaction_code' => $result];
 }
 
@@ -329,6 +312,7 @@ try {
       : throw new PosAndroidRequestError('INVALID_CURSOR', 422),
     'checkout' => pos_android_checkout(db(), $grant, $input, $raw),
     'revise', 'return' => pos_android_sale_change(db(), $grant, $action, $input, $raw),
+    'reconcile_sales' => pos_android_reconcile_sales(db(), (int)$grant['branch_id'], $input),
     'report' => pos_android_report(db(), (int)$grant['branch_id'], $input),
     default => throw new PosAndroidRequestError('UNKNOWN_ACTION', 404),
   };
@@ -376,4 +360,21 @@ function pos_android_report(PDO $db, int $branchId, array $input): array {
       'qty' => (int)$row['qty'], 'unit_minor' => pos_minor($row['price_each'])];
   }
   return ['date' => $date, 'timezone' => 'Asia/Jakarta', 'summary' => $summary, 'sales' => array_values($sales)];
+}
+
+/** Reconcile only acknowledged receipts named by this device, within its granted branch. */
+function pos_android_reconcile_sales(PDO $db, int $branchId, array $input): array {
+  $codes = $input['receipt_codes'] ?? null;
+  pos_android_require(is_array($codes) && array_is_list($codes) && count($codes) >= 1
+    && count($codes) <= 100, 422, 'INVALID_RECEIPT_CODES');
+  foreach ($codes as $code) {
+    pos_android_require(is_string($code) && preg_match('/^POS-[0-9A-F]{32}$/D', $code), 422, 'INVALID_RECEIPT_CODES');
+  }
+  $codes = array_values(array_unique($codes));
+  $params = implode(',', array_fill(0, count($codes), '?'));
+  $active = $db->prepare("SELECT DISTINCT COALESCE(base_sale_code, transaction_code)
+    FROM sales WHERE branch_id=? AND is_active_revision=1 AND returned_at IS NULL
+    AND (base_sale_code IN ($params) OR (base_sale_code IS NULL AND transaction_code IN ($params)))");
+  $active->execute([$branchId, ...$codes, ...$codes]);
+  return ['inactive_receipt_codes' => array_values(array_diff($codes, $active->fetchAll(PDO::FETCH_COLUMN)))];
 }

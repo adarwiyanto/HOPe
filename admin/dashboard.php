@@ -501,7 +501,7 @@ if ($role === 'admin') {
     WHERE is_active_revision=1 AND sold_at >= ?
       AND sold_at < ?
       AND return_reason IS NULL
-      AND payment_method != 'cash'
+      AND payment_method NOT IN ('cash', 'qris', 'gofood')
       AND payment_proof_path IS NULL
   ");
   $stmt->execute([$rangeStartStr, $rangeEndStr]);
@@ -1259,7 +1259,7 @@ function format_rupiah($amount)
                   <?php else: ?>
                     <?php foreach ($sharePaymentsMonth as $row): ?>
                       <tr>
-                        <td><?php echo e($row['payment_method'] ?? '-'); ?></td>
+                        <td><?php echo e(pos_payment_label($row['payment_method'] ?? '-')); ?></td>
                         <td><?php echo e((string)$row['c']); ?></td>
                         <td><?php echo e(format_rupiah($row['s'])); ?></td>
                       </tr>
@@ -1436,7 +1436,7 @@ function format_rupiah($amount)
                 <?php else: ?>
                   <?php foreach ($paymentBreakdown as $row): ?>
                     <tr>
-                      <td><?php echo e($row['payment_method'] ?? '-'); ?></td>
+                      <td><?php echo e(pos_payment_label($row['payment_method'] ?? '-')); ?></td>
                       <td><?php echo e((string)$row['c']); ?></td>
                       <td><?php echo e(format_rupiah($row['s'])); ?></td>
                     </tr>
@@ -1474,7 +1474,7 @@ function format_rupiah($amount)
                       <td><?php echo e($row['product_name']); ?></td>
                       <td><?php echo e((string)$row['qty']); ?></td>
                       <td><?php echo e(format_rupiah($row['total'])); ?></td>
-                      <td><?php echo e($row['payment_method'] ?? '-'); ?></td>
+                      <td><?php echo e(pos_payment_label($row['payment_method'] ?? '-')); ?></td>
                     </tr>
                   <?php endforeach; ?>
                 <?php endif; ?>

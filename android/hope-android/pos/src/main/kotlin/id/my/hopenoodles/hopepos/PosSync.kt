@@ -2,7 +2,6 @@ package id.my.hopenoodles.hopepos
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -21,10 +20,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
@@ -34,7 +31,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -43,10 +39,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-private const val MAX_PROOF_BYTES = 2 * 1024 * 1024
 private val syncLock = Mutex()
-
-internal data class PaymentProof(val fileName: String, val sha256: String)
 
 private fun InputStream.readAtMost(limit: Int): ByteArray {
     val result = ByteArrayOutputStream()
@@ -59,38 +52,11 @@ private fun InputStream.readAtMost(limit: Int): ByteArray {
     return result.toByteArray()
 }
 
-internal suspend fun savePaymentProof(context: Context, uri: Uri): PaymentProof = withContext(Dispatchers.IO) {
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readAtMost(MAX_PROOF_BYTES + 1) }
-    require(bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_PROOF_BYTES) { "Ukuran bukti QRIS maksimum 2 MB." }
-    val image = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, image)
-    val extension = when (image.outMimeType) {
-        "image/jpeg" -> "jpg"
-        "image/png" -> "png"
-        else -> error("Bukti QRIS harus berupa JPG atau PNG.")
-    }
-    val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-    val path = File(proofDirectory(context), "$digest.$extension")
-    if (!path.exists()) {
-        val stage = File.createTempFile("payment-", ".part", path.parentFile)
-        try {
-            stage.outputStream().use { stream -> stream.write(bytes); stream.fd.sync() }
-            check(stage.renameTo(path) || path.exists()) { "Bukti pembayaran tidak dapat disimpan." }
-        } finally {
-            stage.delete()
-        }
-    }
-    PaymentProof(path.name, digest)
-}
-
-private fun proofDirectory(context: Context) = File(context.filesDir, "qris-proofs").apply { mkdirs() }
-
-internal fun checkoutBody(sale: LocalSale, lines: List<DraftLine>, order: DraftOrder?, rewards: List<DraftReward>,
-                          proof: PaymentProof?): String =
+internal fun checkoutBody(sale: LocalSale, lines: List<DraftLine>, order: DraftOrder?, rewards: List<DraftReward>): String =
     JSONObject().put("sale_id", sale.id).put("branch_id", sale.branchId)
         .put("cashier_id", sale.cashierId).put("occurred_at", sale.occurredAt)
         .put("total_minor", sale.total).put("tender_minor", sale.tender).put("payment_method", sale.paymentMethod)
-        .put("proof_sha256", proof?.sha256).put("order_id", order?.orderId ?: 0).put("order_version", order?.version)
+        .put("order_id", order?.orderId ?: 0).put("order_version", order?.version)
         .put("items", JSONArray(lines.map {
             JSONObject().put("product_id", it.productId).put("qty", it.quantity).put("unit_minor", it.unitMinor)
                 .put("name", it.name).put("policy_version", it.policyVersion).put("bom_version", it.bomVersion)
@@ -164,12 +130,9 @@ internal class PosApi(private val device: DeviceGrant) {
         repository.applySync(snapshot, scope, signIn = true)
     }
 
-    suspend fun post(action: String, body: String, token: String?, proof: File? = null): Pair<Int, JSONObject> =
+    suspend fun post(action: String, body: String, token: String?): Pair<Int, JSONObject> =
         withContext(Dispatchers.IO) {
-            val requestBody = if (proof == null) body.toRequestBody(json) else MultipartBody.Builder()
-                .setType(MultipartBody.FORM).addFormDataPart("payload", body)
-                .addFormDataPart("proof", proof.name, proof.asRequestBody("application/octet-stream".toMediaType()))
-                .build()
+            val requestBody = body.toRequestBody(json)
             val request = Request.Builder().url("${BuildConfig.POS_BASE_URL}/api/pos_android.php?action=$action")
                 .header("Accept", "application/json").post(requestBody)
             if (token != null) request.header("Authorization", "Bearer $token").header("X-POS-Device", device.deviceId())
@@ -254,14 +217,10 @@ class PosSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineW
         }
         val api = PosApi(grant)
         val days = mutableSetOf(LocalDate.now(wib).toString())
+        dao.retryQrisProofConflicts(scope.cashierId, scope.branchId)
         for (entry in dao.pending(scope.cashierId, scope.branchId)) {
             val sale = checkNotNull(dao.sale(entry.saleId))
-            val proof = sale.proofFile?.let { File(proofDirectory(applicationContext), it) }
-            if (sale.paymentMethod == "qris" && proof?.isFile != true) {
-                dao.recordSync(entry.saleId, "CONFLICT", "QRIS_PROOF_MISSING_LOCAL")
-                continue
-            }
-            val (status, response) = api.post("checkout", entry.body, token, proof)
+            val (status, response) = api.post("checkout", entry.body, token)
             when {
                 status == 200 -> {
                     val code = response.optString("transaction_code")
@@ -307,6 +266,20 @@ class PosSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineW
             if (reportStatus != 200) return Result.retry()
             repository.applyReport(scope.branchId, report)
         }
+        for (codes in dao.acknowledgedReceipts(scope.branchId).chunked(100)) {
+            val body = JSONObject().put("receipt_codes", JSONArray(codes)).toString()
+            val (reconcileStatus, result) = api.post("reconcile_sales", body, token)
+            if (reconcileStatus == 401) { repository.requireRenewal(scope); return Result.success() }
+            if (reconcileStatus != 200) {
+                if (result.optString("error") == "UNKNOWN_ACTION") break
+                return Result.retry()
+            }
+            val inactive = result.getJSONArray("inactive_receipt_codes")
+            val inactiveCodes = (0 until inactive.length()).map(inactive::getString)
+            if (!codes.containsAll(inactiveCodes)) return Result.retry()
+            repository.removeInactiveSales(scope.branchId, inactiveCodes)
+        }
+
         val imagesReady = api.cacheImages(applicationContext, dao)
         val drained = dao.pending(scope.cashierId, scope.branchId).isEmpty()
             && dao.pendingChanges(scope.cashierId, scope.branchId).isEmpty()

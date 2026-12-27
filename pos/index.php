@@ -199,19 +199,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($action === 'checkout') {
       if (empty($cart) && empty($rewardCart)) throw new Exception('Keranjang masih kosong.');
       $paymentMethod = $_POST['payment_method'] ?? '';
-      if (!in_array($paymentMethod, ['cash', 'qris'], true)) {
+      if (!in_array($paymentMethod, ['cash', 'qris', 'gofood'], true)) {
         throw new Exception('Pilih metode pembayaran.');
-      }
-      $paymentProofPath = null;
-      if ($paymentMethod === 'qris') {
-        if (empty($_FILES['payment_proof']['name'] ?? '')) {
-          throw new Exception('Bukti pembayaran QRIS wajib diunggah.');
-        }
-        $upload = upload_secure($_FILES['payment_proof'], 'image');
-        if (empty($upload['ok'])) {
-          throw new Exception($upload['error'] ?? 'Gagal mengunggah bukti pembayaran.');
-        }
-        $paymentProofPath = $upload['name'];
       }
       $db = db();
       $db->exec("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
@@ -228,14 +217,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $bypassItems,
         $orderId,
         $paymentMethod,
-        $paymentProofPath
+        null
       );
       $transactionCode = $checkout['transaction_code'];
       $receiptItems = $checkout['items'];
       $receiptTotal = $checkout['total'];
       $saleId = $checkout['sale_id'];
       $db->commit();
-      $paymentProofPath = null;
       if ($orderId > 0) {
         unset($_SESSION['pos_order_id']);
       }
@@ -277,7 +265,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($db) && $db->inTransaction()) {
       $db->rollBack();
     }
-    if (!empty($paymentProofPath)) upload_secure_delete($paymentProofPath);
     $_SESSION['pos_err'] = $e->getMessage();
   }
 
@@ -521,7 +508,7 @@ if (!empty($rewardCart)) {
             <strong>Rp <?php echo e(format_number_id((float)$receipt['total'])); ?></strong>
           </div>
           <div class="pos-receipt-meta">
-            <div>Pembayaran: <?php echo e(strtoupper($receipt['payment'] ?? '-')); ?></div>
+            <div>Pembayaran: <?php echo e(pos_payment_label(strtoupper($receipt['payment'] ?? '-'))); ?></div>
           </div>
           <div class="pos-receipt-actions no-print">
             <a class="btn pos-print-btn" href="<?php echo e(base_url('pos/receipt.php?id=' . urlencode($receipt['id']))); ?>">Print Struk 58mm</a>
@@ -701,7 +688,7 @@ if (!empty($rewardCart)) {
                   <input type="hidden" name="action" value="new_transaction">
                   <button class="btn pos-reset-btn" type="submit">Transaksi Baru</button>
                 </form>
-                <form method="post" enctype="multipart/form-data">
+                <form method="post">
                   <input type="hidden" name="_csrf" value="<?php echo e(csrf_token()); ?>">
                   <input type="hidden" name="action" value="checkout">
                   <div class="pos-payment">
@@ -715,17 +702,11 @@ if (!empty($rewardCart)) {
                         <input type="radio" name="payment_method" value="qris">
                         <span>QRIS</span>
                       </label>
+                      <label class="pos-payment-option">
+                        <input type="radio" name="payment_method" value="gofood">
+                        <span>GoFood</span>
+                      </label>
                     </div>
-                  </div>
-                  <div class="pos-qris" data-qris-field hidden>
-                    <label for="payment_proof">Foto Bukti QRIS</label>
-                    <input class="pos-qris-input" type="file" id="payment_proof" name="payment_proof" accept="image/*" capture="environment">
-                    <label class="btn pos-qris-upload" for="payment_proof">Ambil Foto QRIS</label>
-                    <div class="pos-qris-preview" data-qris-preview hidden>
-                      <img alt="Preview bukti QRIS">
-                      <button type="button" class="btn pos-qris-retake" data-qris-retake>Ulangi Foto</button>
-                    </div>
-                    <small>Pastikan foto bukti pembayaran jelas sebelum checkout.</small>
                   </div>
                   <button class="btn pos-checkout" type="submit">Checkout</button>
                 </form>

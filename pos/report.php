@@ -51,6 +51,7 @@ if ($summary !== null) {
     ['label' => 'Jumlah item', 'value' => format_number_id($summary['qty'], 0)],
     ['label' => 'Tunai', 'value' => $money($summary['payments']['cash'])],
     ['label' => 'QRIS', 'value' => $money($summary['payments']['qris'])],
+    ['label' => 'GoFood', 'value' => $money($summary['payments']['gofood'])],
     ['label' => 'Pembayaran lain', 'value' => $money($summary['payments']['other'])],
     ['label' => 'Penjualan kotor', 'value' => $money($summary['gross'])],
     ['label' => 'Retur (' . $summary['returns'] . ')', 'value' => $money($summary['refunds'])],

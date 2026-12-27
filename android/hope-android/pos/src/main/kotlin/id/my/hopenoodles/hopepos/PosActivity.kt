@@ -214,12 +214,12 @@ class PosActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = { clear = false; run { repository.clear() } }) { Text("Kosongkan") } },
             dismissButton = { TextButton(onClick = { clear = false }) { Text("Batal") } })
         quote?.let { payment ->
-            PaymentDialog(payment, committing, { quote = null }) { tender, proof ->
+            PaymentDialog(payment, committing, { quote = null }) { tender ->
                 if (!committing) {
                     committing = true
                     run {
                         try {
-                            val sale = repository.checkout(payment.id, payment.lines, payment.order, payment.rewards, tender, payment.method, proof)
+                            val sale = repository.checkout(payment.id, payment.lines, payment.order, payment.rewards, tender, payment.method)
                             quote = null
                             saved = sale
                             page = Page.SALE
@@ -236,7 +236,13 @@ class PosActivity : ComponentActivity() {
         }
         saved?.let { sale ->
             AlertDialog(onDismissRequest = { saved = null }, title = { Text("Transaksi tersimpan lokal") },
-                text = { Text("${sale.receiptCode}\nKembalian ${rupiah(sale.tender - sale.total)}") },
+                text = {
+                    Column {
+                        Text(sale.receiptCode)
+                        Text(paymentLabel(sale.paymentMethod))
+                        if (sale.paymentMethod == "cash") Text("Kembalian ${rupiah(sale.tender - sale.total)}")
+                    }
+                },
                 confirmButton = { TextButton(onClick = { saved = null }) { Text("Selesai") } })
         }
         alert?.let { message ->

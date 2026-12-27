@@ -125,10 +125,12 @@ $sale = fn(array $lines, int $total, array $extra = []): array => $extra + [
   'items' => $lines, 'total_minor' => $total, 'tender_minor' => $total, 'payment_method' => 'cash',
 ];
 
-$cash = $sale([item($tea, 2)], 500050);
-$posted = request('checkout', $cash);
-for ($i = 0; $i < 10; $i++) check(request('checkout', $cash) === $posted, 'Replay changed result.');
-check(request('checkout', array_replace($cash, ['tender_minor' => 600000]), 409)['error'] === 'IDEMPOTENCY_CONFLICT',
+$gofood = $sale([item($tea, 2)], 500050, ['payment_method' => 'gofood']);
+check(request('checkout', array_replace($gofood, ['tender_minor' => 600000]), 422)['error'] === 'INVALID_SALE',
+  'GoFood tender must match the total.');
+$posted = request('checkout', $gofood);
+for ($i = 0; $i < 10; $i++) check(request('checkout', $gofood) === $posted, 'Replay changed result.');
+check(request('checkout', array_replace($gofood, ['payment_method' => 'cash']), 409)['error'] === 'IDEMPOTENCY_CONFLICT',
   'Mutated replay not refused.');
 $before = (int)$db->query("SELECT COUNT(*) FROM pos_android_operations")->fetchColumn();
 $db->exec("UPDATE products SET price=2600.25 WHERE id=11");
@@ -152,16 +154,17 @@ foreach ([$tea, $added['products'][0]] as $catalogItem) {
   check(file_get_contents($catalogItem['image_url']) === $proof, 'Catalog URL did not return the official image bytes.');
 }
 $qris = $sale([item($noodle, 1, $bomVersion)], 700050, [
-  'payment_method' => 'qris', 'proof_sha256' => hash('sha256', $proof), 'order_id' => 1, 'order_version' => $orders[1]['version'],
+  'payment_method' => 'qris', 'order_id' => 1, 'order_version' => $orders[1]['version'],
   'rewards' => [['id' => 1, 'product_id' => 41, 'qty' => 2, 'points_required' => 5]],
 ]);
-check(request('checkout', $qris, 422)['error'] === 'QRIS_PROOF_REQUIRED', 'Missing QRIS proof accepted.');
 $db->exec("UPDATE customers SET loyalty_points=1 WHERE id=1");
-check(request('checkout', $qris, 409, $proof)['error'] === 'LOYALTY_CONFLICT', 'Insufficient points must reject.');
+check(request('checkout', $qris, 409)['error'] === 'LOYALTY_CONFLICT', 'Insufficient points must reject.');
 check((int)$db->query("SELECT COUNT(*) FROM production_headers")->fetchColumn() === 0, 'Rejected loyalty posted production.');
 $db->exec("UPDATE customers SET loyalty_points=30 WHERE id=1");
-$paid = request('checkout', $qris, 200, $proof);
-check(request('checkout', $qris, 200, $proof) === $paid, 'QRIS replay changed result.');
+$paid = request('checkout', $qris, 200);
+check((int)$db->query("SELECT COUNT(*) FROM sales WHERE payment_method='qris' AND payment_proof_path IS NOT NULL")->fetchColumn() === 0,
+  'QRIS without a photo should post without a proof path.');
+check(request('checkout', $qris, 200) === $paid, 'QRIS replay changed result.');
 check((int)$db->query("SELECT COUNT(*) FROM production_headers WHERE status='posted'")->fetchColumn() === 1
   && (int)$db->query("SELECT COUNT(*) FROM sales_production_links")->fetchColumn() === 1, 'BOM production/link duplicated or absent.');
 check((float)$db->query("SELECT SUM(qty_in-qty_out) FROM stock_ledger WHERE branch_id=1 AND product_id=31")->fetchColumn() === 94.0,
@@ -169,10 +172,6 @@ check((float)$db->query("SELECT SUM(qty_in-qty_out) FROM stock_ledger WHERE bran
 check((int)$db->query("SELECT loyalty_points FROM customers WHERE id=1")->fetchColumn() === 27
   && (int)$db->query("SELECT loyalty_remainder FROM customers WHERE id=1")->fetchColumn() === 901, 'Loyalty calculation or replay mismatch.');
 check($db->query("SELECT status FROM orders WHERE id=1")->fetchColumn() === 'completed', 'Order was not completed.');
-$proofName = $db->query("SELECT payment_proof_path FROM sales WHERE payment_method='qris' LIMIT 1")->fetchColumn();
-$fetchedProof = is_string($proofName) ? file_get_contents("$root/download.php?type=image&f=$proofName") : false;
-check($fetchedProof === $proof, 'QRIS proof bytes differ. Expected ' . strlen($proof) . ', received '
-  . strlen((string)$fetchedProof) . ', prefix ' . bin2hex(substr((string)$fetchedProof, 0, 12)) . '.');
 
 $dayText = $day->format('Y-m-d');
 $saleDelta = request('delta', ['cursor' => $removed['cursor']]);
@@ -180,6 +179,8 @@ check(in_array($dayText, $saleDelta['report_days'], true) && $saleDelta['orders'
   'Offline checkout must publish the original report date and remove completed orders from pending.');
 $report = request('report', ['date' => $dayText]);
 check($report['summary']['net_minor'] === 1200100 && $report['summary']['active'] === 2, 'Business-day totals must use original time.');
+check($report['summary']['payments_minor']['gofood'] === 500050 && $report['summary']['payments_minor']['qris'] === 700050,
+  'GoFood and QRIS must have separate totals.');
 check(request('report', ['date' => $day->modify('+1 day')->format('Y-m-d')])['summary']['net_minor'] === 0, 'Offline sale leaked into sync date.');
 check((int)$db->query("SELECT MIN(UNIX_TIMESTAMP(sold_at)) FROM sales")->fetchColumn() === $epoch, 'Original transaction timestamp lost.');
 check((int)$db->query("SELECT MIN(pos_occurred_at_ms) FROM sales")->fetchColumn() === $epoch * 1000 + 123,
@@ -189,9 +190,16 @@ $revise = ['operation_id' => uuid(), 'transaction_code' => $posted['transaction_
   'items' => [['product_id' => 11, 'qty' => 1]]];
 $revised = request('revise', $revise);
 check(request('revise', $revise) === $revised, 'Revision replay changed result.');
+$revisedMethod = $db->prepare('SELECT payment_method FROM sales WHERE transaction_code=? LIMIT 1');
+$revisedMethod->execute([$revised['transaction_code']]);
+check($revisedMethod->fetchColumn() === 'gofood', 'Sale revision lost the GoFood method.');
+$receipts = ['receipt_codes' => [$posted['transaction_code'], $paid['transaction_code']]];
+check(request('reconcile_sales', $receipts)['inactive_receipt_codes'] === [], 'Active revision was treated as inactive.');
 $return = ['operation_id' => uuid(), 'transaction_code' => $revised['transaction_code'], 'reason' => 'Barang dikembalikan'];
 $returned = request('return', $return);
 check(request('return', $return) === $returned, 'Return replay changed result.');
+check(request('reconcile_sales', $receipts)['inactive_receipt_codes'] === [$posted['transaction_code']],
+  'Returned sale did not reconcile by original receipt.');
 check(request('report', ['date' => $dayText])['summary']['net_minor'] === 700050, 'Report missed revision/return.');
 
 $webSession = json_decode(file_get_contents("$root/fixture-web-session.php"), true, 16, JSON_THROW_ON_ERROR);
@@ -204,9 +212,10 @@ $web = static function (string $path, ?array $fields = null) use ($root, $header
 };
 check(str_contains($web('/pos/index.php'), 'Teh Baru'), 'WebView POS catalog did not render.');
 $web('/pos/index.php', ['action' => 'add', 'product_id' => 11]);
-$web('/pos/index.php', ['action' => 'checkout', 'payment_method' => 'cash']);
-check((int)$db->query("SELECT COUNT(*) FROM sales WHERE transaction_code LIKE 'TRX-%'")->fetchColumn() === 1,
-  'Legacy WebView cash checkout did not post through the shared service.');
+$web('/pos/index.php', ['action' => 'checkout', 'payment_method' => 'gofood']);
+check((int)$db->query("SELECT COUNT(*) FROM sales WHERE transaction_code LIKE 'TRX-%' AND payment_method='gofood'")->fetchColumn() === 1,
+  'Legacy WebView GoFood checkout did not post through the shared service.');
+check(str_contains($web('/pos/index.php'), 'Pembayaran: GoFood'), 'Web POS receipt did not display GoFood.');
 $legacyReport = $web('/pos/report.php?date=' . $dayText);
 check(str_contains($legacyReport, 'data-is-android-app="1"')
   && str_contains($legacyReport, 'data-document-type="sales_report"')
@@ -383,7 +392,8 @@ $cancelSale = ['action' => 'delete', 'transaction_code' => $paid['transaction_co
 $denied = $admin('/admin/sales.php', $cancelSale);
 check($denied[0] === 403, 'Non-owner sale cancellation request was not refused.');
 check($db->query("SELECT status FROM orders WHERE id=1")->fetchColumn() === 'completed', 'Non-owner cancelled a sale.');
-$owner('/admin/sales.php');
+check(str_contains($owner('/admin/sales.php?detail=' . urlencode($revised['transaction_code']))[2], 'GoFood'),
+  'Sale detail did not display GoFood.');
 $dashboard = '/admin/dashboard.php?range=yesterday';
 check(preg_match('~Omzet</h4>\s*<div[^>]*>Rp 7\.000,5</div>~', $owner($dashboard)[2]) === 1,
   'Owner dashboard did not include the active checkout before cancellation.');
@@ -399,6 +409,8 @@ check((int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $m
   && request('report', ['date' => $dayText])['summary']['net_minor'] === 700050, 'Cancellation failure left partial writes.');
 
 check($owner('/admin/sales.php', $cancelSale)[0] === 302, 'Owner could not cancel the checkout.');
+check(request('reconcile_sales', $receipts)['inactive_receipt_codes'] === $receipts['receipt_codes'],
+  'Deleted sale did not reconcile by original receipt.');
 check((int)$db->query('SELECT needs_points_review FROM sale_cancellations')->fetchColumn() === 0, 'Complete point snapshots were flagged.');
 check((int)$db->query('SELECT loyalty_points FROM customers WHERE id=1')->fetchColumn() === 38
   && (int)$db->query('SELECT loyalty_remainder FROM customers WHERE id=1')->fetchColumn() === 900, 'Cancellation reversed the wrong loyalty effects.');
@@ -413,14 +425,14 @@ check(request('report', ['date' => $dayText])['summary']['net_minor'] === 0
 check(preg_match('~Omzet</h4>\s*<div[^>]*>Rp 0(?:,0)?</div>~', $owner($dashboard)[2]) === 1,
   'Owner dashboard still included cancelled sales or archived revisions.');
 $movementCount = (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn();
-check($owner('/admin/sales.php', $cancelSale)[0] === 200 && request('checkout', $qris, 200, $proof) === $paid,
+check($owner('/admin/sales.php', $cancelSale)[0] === 200 && request('checkout', $qris, 200) === $paid,
   'Repeat deletion or POS replay did not return the expected result.');
 $stillDeleted = $db->prepare('SELECT COUNT(*) FROM sales WHERE transaction_code=?');
 $stillDeleted->execute([$paid['transaction_code']]);
 check((int)$stillDeleted->fetchColumn() === 0 && (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $movementCount,
   'Deletion or sync replay restored the sale or duplicated stock movements.');
 $db->prepare('DELETE FROM pos_android_operations WHERE operation_id=?')->execute([$qris['sale_id']]);
-check(request('checkout', $qris, 409, $proof)['error'] === 'SALE_CANCELLED'
+check(request('checkout', $qris, 409)['error'] === 'SALE_CANCELLED'
   && (int)$db->query('SELECT COUNT(*) FROM stock_ledger')->fetchColumn() === $movementCount,
   'Cancellation marker did not protect a sale with a missing sync receipt.');
 $db->exec("INSERT INTO sales (product_id, qty, total, customer_id) VALUES (11,1,1500,1)");

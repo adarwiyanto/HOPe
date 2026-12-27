@@ -42,9 +42,9 @@ class PosRepositoryTest {
                 repository.changeQuantity(41, 2)
                 val draft = checkNotNull(repository.dao.draftId())
                 val lines = repository.dao.draft()
-                val sale = repository.checkout(draft.id, lines, null, emptyList(), 6000000, "cash", null)
+                val sale = repository.checkout(draft.id, lines, null, emptyList(), 6000000, "cash")
                 assertEquals(5600100L, sale.total)
-                assertEquals(sale, repository.checkout(draft.id, lines, null, emptyList(), 6000000, "cash", null))
+                assertEquals(sale, repository.checkout(draft.id, lines, null, emptyList(), 6000000, "cash"))
                 sale.id
             }
             withDatabase(name) { db ->
@@ -62,6 +62,42 @@ class PosRepositoryTest {
                 assertEquals("PRICE_CONFLICT", dao.outbox(id)?.serverCode)
                 assertTrue(dao.pending(10, 2).isEmpty())
                 assertEquals(5600100L, checkNotNull(dao.sale(id)).total)
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun retriesProofConflictsAndRemovesOnlyAcknowledgedSales(): Unit = runBlocking {
+        val name = "pos-reconcile-test-" + UUID.randomUUID() + ".db"
+        try {
+            withDatabase(name) { db ->
+                val repository = PosRepository(db)
+                val dao = repository.dao
+                val scope = CheckoutScope(cashierId = 10, cashierName = "Kasir Uji", branchId = 2,
+                    branchName = "Cabang Uji", validUntilMillis = Long.MAX_VALUE)
+                dao.saveScope(scope)
+                val sale = LocalSale("qris", "POS-" + "1".repeat(32), 2, 10, "Kasir Uji",
+                    123456789, "2026-12-12", 100, 100, paymentMethod = "qris")
+                val unsynced = sale.copy(id = "pending", receiptCode = "POS-" + "2".repeat(32))
+                for (record in listOf(sale, unsynced)) {
+                    dao.addSale(record)
+                    dao.addSaleLines(listOf(LocalSaleLine(record.id, 41, "Mie", 100, 1)))
+                    dao.enqueue(SaleOutbox(record.id, "{}"))
+                    dao.queuePrint(SalePrint(record.id))
+                }
+                dao.recordSync(sale.id, "CONFLICT", "QRIS_PROOF_REQUIRED")
+                dao.retryQrisProofConflicts(scope.cashierId, scope.branchId)
+                assertEquals("{}", dao.outbox(sale.id)?.body)
+                assertEquals("PENDING", dao.outbox(sale.id)?.state)
+                repository.acknowledge(sale, sale.receiptCode)
+                assertEquals(listOf(sale.receiptCode), dao.acknowledgedReceipts(scope.branchId))
+                repository.removeInactiveSales(scope.branchId, listOf(sale.receiptCode, unsynced.receiptCode))
+                assertNull(dao.sale(sale.id))
+                assertNull(dao.outbox(sale.id))
+                assertTrue(dao.saleLines(sale.id).isEmpty())
+                assertEquals(unsynced, dao.sale(unsynced.id))
             }
         } finally {
             context.deleteDatabase(name)

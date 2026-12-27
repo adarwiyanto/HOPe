@@ -1,7 +1,5 @@
 package id.my.hopenoodles.hopepos
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -12,13 +10,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigDecimal
@@ -53,47 +48,20 @@ internal data class PaymentQuote(val id: String, val lines: List<DraftLine>, val
 }
 
 @Composable
-internal fun PaymentDialog(quote: PaymentQuote, working: Boolean, dismiss: () -> Unit, commit: (Long, PaymentProof?) -> Unit) {
+internal fun PaymentDialog(quote: PaymentQuote, working: Boolean, dismiss: () -> Unit, commit: (Long) -> Unit) {
     var tenderText by remember(quote.id) {
         mutableStateOf(BigDecimal.valueOf(quote.total, 2).stripTrailingZeros().toPlainString().replace('.', ','))
     }
-    var proof by remember(quote.id) { mutableStateOf<PaymentProof?>(null) }
-    var reading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-    val coroutine = rememberCoroutineScope()
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            reading = true
-            coroutine.launch {
-                try {
-                    proof = savePaymentProof(context, uri)
-                    error = null
-                } catch (failure: Exception) {
-                    if (failure is CancellationException) throw failure
-                    error = failure.message ?: "Bukti QRIS tidak dapat dibaca."
-                } finally {
-                    reading = false
-                }
-            }
-        }
-    }
-    val qris = quote.method == "qris"
-    val tender = if (qris) quote.total else tenderText.replace(',', '.').toBigDecimalOrNull()?.let {
+    val cash = quote.method == "cash"
+    val tender = if (!cash) quote.total else tenderText.replace(',', '.').toBigDecimalOrNull()?.let {
         runCatching { it.movePointRight(2).longValueExact() }.getOrNull()
     }
-    val valid = tender != null && tender in quote.total..MAX_MINOR && (!qris || proof != null)
-    AlertDialog(onDismissRequest = { if (!working) dismiss() }, title = { Text(if (qris) "Pembayaran QRIS" else "Pembayaran Tunai") },
+    val valid = tender != null && tender in quote.total..MAX_MINOR
+    AlertDialog(onDismissRequest = { if (!working) dismiss() }, title = { Text("Pembayaran ${paymentLabel(quote.method)}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Total ${rupiah(quote.total)}", fontWeight = FontWeight.Bold)
-                if (qris) {
-                    OutlinedButton(enabled = !working && !reading, onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }) {
-                        Text(if (proof == null) "Pilih bukti QRIS" else "Ganti bukti QRIS")
-                    }
-                    if (proof != null) Text("Bukti tersimpan di perangkat")
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                } else {
+                if (cash) {
                     OutlinedTextField(tenderText, {
                         if (it.length <= 16 && it.all { ch -> ch.isDigit() || ch == ',' || ch == '.' }) tenderText = it
                     }, singleLine = true, label = { Text("Tunai diterima") },
@@ -102,7 +70,7 @@ internal fun PaymentDialog(quote: PaymentQuote, working: Boolean, dismiss: () ->
                 }
             }
         },
-        confirmButton = { TextButton(enabled = !working && !reading && valid, onClick = { tender?.let { commit(it, proof) } }) { Text("Simpan") } },
+        confirmButton = { TextButton(enabled = !working && valid, onClick = { tender?.let(commit) }) { Text("Simpan") } },
         dismissButton = { TextButton(enabled = !working, onClick = dismiss) { Text("Batal") } })
 }
 
@@ -159,6 +127,7 @@ internal fun DailyReport(dao: PosDao, branch: Long, today: LocalDate, modifier: 
             Text("Tercatat di website")
             ReportSummary(date, DailyTotals(summary.getInt("active"), summary.getLong("net_minor")))
             Text("Tunai ${rupiah(payments.getLong("cash"))} • QRIS ${rupiah(payments.getLong("qris"))}")
+            Text("GoFood ${rupiah(payments.optLong("gofood"))}")
             Text("Retur ${summary.getInt("returns")} • ${rupiah(summary.getLong("refunds_minor"))}")
         }
     }
@@ -183,7 +152,10 @@ internal fun History(history: List<LocalSale>, outbox: List<SaleOutbox>, changes
                         sale.currentCode != null && sale.currentCode != sale.receiptCode -> "Direvisi • ${sale.currentCode}"
                         else -> "Tersinkron"
                     }
-                    "CONFLICT" -> "Konflik: ${posConflictLabel(entry.serverCode)}"
+                    "CONFLICT" -> when (entry.serverCode) {
+                        "QRIS_PROOF_REQUIRED", "QRIS_PROOF_INVALID", "QRIS_PROOF_MISSING_LOCAL" -> "Menunggu sinkron QRIS"
+                        else -> "Konflik: ${posConflictLabel(entry.serverCode)}"
+                    }
                     "AUTH_REQUIRED" -> "Masuk ulang untuk sinkron"
                     else -> if (sale.demo) "Riwayat uji" else "Menunggu sinkron"
                 }
@@ -198,7 +170,7 @@ internal fun History(history: List<LocalSale>, outbox: List<SaleOutbox>, changes
                 ElevatedCard {
                     Column(Modifier.fillMaxWidth().padding(10.dp)) {
                         Text(rupiah(sale.total), fontWeight = FontWeight.Bold)
-                        Text(sale.receiptCode, style = MaterialTheme.typography.labelMedium)
+                        Text("${sale.receiptCode} • ${paymentLabel(sale.paymentMethod)}", style = MaterialTheme.typography.labelMedium)
                         Text("${sale.businessDate}  •  $syncLabel  •  $printLabel")
                         saleChanges.forEach { change ->
                             val label = if (change.action == "return") "Retur" else "Revisi"
@@ -236,7 +208,6 @@ private fun posConflictLabel(code: String?): String = when (code) {
     "SALE_VERSION_CONFLICT" -> "Versi penjualan berubah"
     "ORDER_LOYALTY_REVISION_REQUIRED" -> "Revisi loyalty perlu ditangani di website"
     "OFFLINE_GRANT_MISMATCH" -> "Waktu transaksi di luar masa izin offline"
-    "QRIS_PROOF_REQUIRED", "QRIS_PROOF_INVALID", "QRIS_PROOF_MISSING_LOCAL" -> "Bukti QRIS perlu diperiksa"
     else -> code ?: "Periksa transaksi"
 }
 

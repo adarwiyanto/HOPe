@@ -53,7 +53,7 @@ internal class PosPrinter(private val context: Context, private val dao: PosDao)
                 else -> "SALINAN"
             },
             storeAddress = "", storePhone = "", footer = "", logoUrl = "",
-            paymentMethod = if (sale.paymentMethod == "qris") "QRIS" else "Tunai",
+            paymentMethod = paymentLabel(sale.paymentMethod),
             total = sale.total, bayar = sale.tender, kembalian = sale.tender - sale.total, paperWidth = 58,
             items = lines.map { ReceiptItem(it.name, it.quantity.toDouble(), it.unitMinor, Math.multiplyExact(it.unitMinor, it.quantity.toLong())) }
                 + rewards.map { ReceiptItem(it.name, it.quantity.toDouble(), 0L, 0L) },

@@ -180,6 +180,22 @@ internal interface PosDao {
     @Query("""SELECT * FROM SaleChange WHERE state IN ('PENDING','AUTH_REQUIRED') AND userId=:user
         AND branchId=:branch ORDER BY rowid LIMIT 50""")
     suspend fun pendingChanges(user: Long, branch: Long): List<SaleChange>
+    @Query("""SELECT s.receiptCode FROM LocalSale s JOIN SaleOutbox o ON o.saleId=s.id
+        WHERE s.branchId=:branch AND s.demo=0 AND o.state='ACKED' ORDER BY s.receiptCode""")
+    suspend fun acknowledgedReceipts(branch: Long): List<String>
+    @Query("""SELECT s.id FROM LocalSale s JOIN SaleOutbox o ON o.saleId=s.id
+        WHERE s.branchId=:branch AND s.demo=0 AND s.receiptCode=:code AND o.state='ACKED'""")
+    suspend fun acknowledgedSaleId(branch: Long, code: String): String?
+    @Query("""UPDATE SaleOutbox SET state='PENDING' WHERE state='CONFLICT'
+        AND serverCode IN ('QRIS_PROOF_REQUIRED','QRIS_PROOF_INVALID','QRIS_PROOF_MISSING_LOCAL')
+        AND saleId IN (SELECT id FROM LocalSale WHERE branchId=:branch AND cashierId=:user AND paymentMethod='qris')""")
+    suspend fun retryQrisProofConflicts(user: Long, branch: Long)
+    @Query("DELETE FROM SaleChange WHERE saleId=:id") suspend fun deleteSaleChanges(id: String)
+    @Query("DELETE FROM LocalSaleLine WHERE saleId=:id") suspend fun deleteSaleLines(id: String)
+    @Query("DELETE FROM LocalSaleReward WHERE saleId=:id") suspend fun deleteSaleRewards(id: String)
+    @Query("DELETE FROM SalePrint WHERE saleId=:id") suspend fun deleteSalePrint(id: String)
+    @Query("DELETE FROM SaleOutbox WHERE saleId=:id") suspend fun deleteSaleOutbox(id: String)
+    @Query("DELETE FROM LocalSale WHERE id=:id") suspend fun deleteSale(id: String)
     @Query("SELECT COUNT(*) FROM SaleChange WHERE saleId=:id AND state IN ('PENDING','AUTH_REQUIRED')")
     suspend fun activeChanges(id: String): Int
     @Query("DELETE FROM CatalogProduct") suspend fun clearCatalog()
@@ -398,7 +414,7 @@ internal class PosRepository(private val db: PosDatabase) {
     }
 
     suspend fun checkout(draftId: String, expected: List<DraftLine>, order: DraftOrder?, rewards: List<DraftReward>,
-                         tender: Long, method: String, proof: PaymentProof?): LocalSale = db.withTransaction {
+                         tender: Long, method: String): LocalSale = db.withTransaction {
         dao.sale(draftId)?.let { return@withTransaction it }
         check(dao.draftId()?.id == draftId && dao.draftOrder() == order && dao.draftRewards() == rewards) {
             "Keranjang telah berubah."
@@ -433,18 +449,17 @@ internal class PosRepository(private val db: PosDatabase) {
             }
         }
         val total = lines.fold(0L) { sum, line -> Math.addExact(sum, line.lineTotal) }
-        require(tender in total..MAX_MINOR && (method == "cash" || (method == "qris" && tender == total && proof != null))) {
+        require(tender in total..MAX_MINOR && (method == "cash" || ((method == "qris" || method == "gofood") && tender == total))) {
             "Metode pembayaran atau nominal tidak valid."
         }
         val businessDate = Instant.ofEpochMilli(now).atZone(wib).toLocalDate().toString()
         val sale = LocalSale(draftId, "POS-" + draftId.replace("-", "").uppercase(Locale.ROOT), scope.branchId, scope.cashierId,
-            scope.cashierName, now, businessDate, total, tender, paymentMethod = method, branchName = scope.branchName,
-            proofFile = proof?.fileName)
+            scope.cashierName, now, businessDate, total, tender, paymentMethod = method, branchName = scope.branchName)
         dao.addSale(sale)
         dao.addSaleLines(lines.map { LocalSaleLine(draftId, it.productId, it.name, it.unitMinor, it.quantity) })
         dao.addSaleRewards(rewards.map { LocalSaleReward(draftId, it.rewardId, it.productId, it.name, it.cost, it.quantity) })
         val payloadLines = lines.map { line -> newLine(checkNotNull(dao.product(line.productId)), line.quantity).copy(name = line.name) }
-        dao.enqueue(SaleOutbox(draftId, checkoutBody(sale, payloadLines, order, rewards, proof)))
+        dao.enqueue(SaleOutbox(draftId, checkoutBody(sale, payloadLines, order, rewards)))
         dao.queuePrint(SalePrint(draftId))
         clearDraft()
         sale
@@ -473,9 +488,25 @@ internal class PosRepository(private val db: PosDatabase) {
             val base = sale.getString("base_sale_code")
             dao.updateWebsiteVersion(base, branch, sale.getString("transaction_code"),
                 sale.optString("returned_at").takeUnless { sale.isNull("returned_at") })
-            dao.saveSection(SyncSection("sale:$branch:$base", sale.toString()))
+            if (sale.isNull("returned_at") && dao.acknowledgedSaleId(branch, base) != null) {
+                dao.saveSection(SyncSection("sale:$branch:$base", sale.toString()))
+            }
         }
         dao.deleteSection("needs_report:$branch:$date")
+    }
+
+    suspend fun removeInactiveSales(branch: Long, codes: List<String>) = db.withTransaction {
+        if (dao.scope()?.branchId != branch) return@withTransaction
+        for (code in codes) {
+            val id = dao.acknowledgedSaleId(branch, code) ?: continue
+            dao.deleteSaleChanges(id)
+            dao.deleteSaleLines(id)
+            dao.deleteSaleRewards(id)
+            dao.deleteSalePrint(id)
+            dao.deleteSaleOutbox(id)
+            dao.deleteSale(id)
+            dao.deleteSection("sale:$branch:$code")
+        }
     }
 
     suspend fun acknowledge(sale: LocalSale, code: String, change: SaleChange? = null) = db.withTransaction {

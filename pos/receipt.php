@@ -215,7 +215,7 @@ $deepLink = $jobToken !== ''
           </div>
           <div class="receipt-line">
             <span>Pembayaran</span>
-            <span><?php echo e(strtoupper($receipt['payment'] ?? '-')); ?></span>
+            <span><?php echo e(pos_payment_label(strtoupper($receipt['payment'] ?? '-'))); ?></span>
           </div>
         </div>
 

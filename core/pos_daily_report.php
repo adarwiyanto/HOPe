@@ -25,7 +25,7 @@ function pos_daily_report_summarize(array $rows, bool $includeMinor = false): ar
   $summary = [
     'transactions' => count($transactions), 'active' => 0, 'returns' => 0,
     'qty' => 0.0, 'gross' => 0, 'refunds' => 0, 'net' => 0,
-    'payments' => ['cash' => 0, 'qris' => 0, 'other' => 0],
+    'payments' => ['cash' => 0, 'qris' => 0, 'gofood' => 0, 'other' => 0],
     'products' => [],
   ];
   foreach ($transactions as $tx) {
@@ -38,7 +38,7 @@ function pos_daily_report_summarize(array $rows, bool $includeMinor = false): ar
     }
     $summary['active']++;
     $summary['net'] += $amount;
-    $method = in_array($tx['method'], ['cash', 'qris'], true) ? $tx['method'] : 'other';
+    $method = in_array($tx['method'], ['cash', 'qris', 'gofood'], true) ? $tx['method'] : 'other';
     $summary['payments'][$method] += $amount;
     foreach ($tx['items'] as $row) {
       $id = (int)$row['product_id'];

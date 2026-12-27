@@ -837,6 +837,10 @@ function expire_old_pos_print_jobs(): void {
   }
 }
 
+function pos_payment_label(string $method): string {
+  return strtolower($method) === 'gofood' ? 'GoFood' : $method;
+}
+
 function build_pos_receipt_payload(array $receipt, array $opts = []): array {
   $storeName = (string)($opts['store_name'] ?? setting('store_name', app_config()['app']['name']));
   $storeSubtitle = (string)($opts['store_subtitle'] ?? setting('store_subtitle', ''));
@@ -866,7 +870,7 @@ function build_pos_receipt_payload(array $receipt, array $opts = []): array {
     'store_address' => $storeAddress,
     'store_phone' => $storePhone,
     'footer' => $footer,
-    'payment_method' => (string)($receipt['payment'] ?? 'cash'),
+    'payment_method' => pos_payment_label((string)($receipt['payment'] ?? 'cash')),
     'total' => $total,
     'bayar' => $paidAmount,
     'kembalian' => max($paidAmount - $total, 0),

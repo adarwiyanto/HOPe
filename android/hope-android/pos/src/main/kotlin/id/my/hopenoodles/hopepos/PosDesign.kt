@@ -74,6 +74,13 @@ private val WhiteLogo = ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
     0f, 1.65f, 0f, 0f, -150f,
 )))
 
+internal fun paymentLabel(method: String): String = when (method) {
+    "cash" -> "Tunai"
+    "qris" -> "QRIS"
+    "gofood" -> "GoFood"
+    else -> method
+}
+
 internal enum class Mark(val strokes: String) {
     Home("M2 11L12 3L22 11M5 10V22H10V15H14V22H19V10"),
     Cart("M2 3H5L8 16H19L22 7H6M9 21H10M17 21H18"),
@@ -489,6 +496,7 @@ internal fun Cart(lines: List<DraftLine>, modifier: Modifier, tablet: Boolean, c
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Method("Tunai", Mark.Cash, Modifier.weight(1f), method == "cash") { selectMethod("cash") }
                 Method("QRIS", Mark.Qr, Modifier.weight(1f), method == "qris") { selectMethod("qris") }
+                Method("GoFood", Mark.Bag, Modifier.weight(1f), method == "gofood") { selectMethod("gofood") }
             }
             Button(onClick = pay, enabled = lines.isNotEmpty(), modifier = Modifier.fillMaxWidth().heightIn(min = if (tablet) 59.dp else 52.dp),
                 shape = RoundedCornerShape(13.dp),
