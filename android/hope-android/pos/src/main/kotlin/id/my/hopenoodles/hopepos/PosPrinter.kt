@@ -20,6 +20,7 @@ internal class PosPrinter(private val context: Context, private val dao: PosDao)
     private val device = BluetoothPrinterManager(context)
     fun paired() = device.getBondedDevices()
     fun hasPermissions() = device.hasRequiredBluetoothPermissionsForSettings()
+    fun bluetoothEnabled() = device.isBluetoothEnabled()
     fun address() = prefs.getString("printer_mac", null)
     fun cut() = prefs.getString("cutter", "NONE") ?: "NONE"
 
@@ -36,6 +37,12 @@ internal class PosPrinter(private val context: Context, private val dao: PosDao)
     }
 
     suspend fun recover() = serial.withLock { dao.recoverPrint() }
+
+    suspend fun testPrint() = serial.withLock {
+        val mac = address() ?: error("Pilih printer terlebih dahulu.")
+        device.reconnect(mac).getOrThrow()
+        device.print(mac, byteArrayOf(0x1B, 0x40) + "HOPe POS\nTes printer Bluetooth\n\n\n".toByteArray(Charsets.US_ASCII))
+    }
 
     suspend fun send(sale: LocalSale, original: Boolean) = serial.withLock {
         val mac = address() ?: error("Printer belum dipilih.")

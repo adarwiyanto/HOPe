@@ -11,7 +11,7 @@ Gunakan JDK 17, Android SDK 35, Build Tools 34.0.0 dan Android Platform Tools. J
 adb devices -l
 ```
 
-Versi POS ini menggunakan `versionCode=6`. Untuk upgrade gunakan package ID dan signer yang sama, lalu instal in-place dengan `adb -d install --no-streaming -r <apk>` pada tablet uji. Migrasi Room 1 → 2 mempertahankan riwayat penjualan, baris historis, antrean cetak, dan outbox. Migrasi menghapus katalog pilot dan draft dari mode demo. Kasir masuk ulang untuk menyiapkan katalog resmi.
+Versi POS ini menggunakan `versionCode=7`. Untuk upgrade gunakan package ID dan signer yang sama, lalu instal in-place dengan `adb -d install --no-streaming -r <apk>` pada tablet uji. Migrasi Room 1 → 2 mempertahankan riwayat penjualan, baris historis, antrean cetak, dan outbox. Migrasi menghapus katalog pilot dan draft dari mode demo. Kasir masuk ulang untuk menyiapkan katalog resmi.
 
 Build standar mengakses `https://hopenoodles.my.id`. Untuk uji staging, build **debug** menerima flag `-PhopePosStagingUrl=https://host-staging`. Distribusi operasional menggunakan build standar dengan signing release yang dikelola secara privat.
 
@@ -30,7 +30,8 @@ HOPe Launcher 1.1 memakai `versionCode=2`. Perbarui in-place dengan signer yang 
 3. Checkout tunai dan QRIS menyimpan transaksi, item, UUID, dan antrean cetak dalam transaksi Room. Bukti QRIS menggunakan JPG atau PNG, maksimal 2 MB, dan disimpan di direktori privat sebelum checkout. Waktu serta nominal asli tetap tersedia pada struk dan riwayat meski pengiriman tertunda.
 4. Pesanan online dapat dimuat dari snapshot pending. Produk mengikuti harga katalog POS yang dilihat sebelum bayar. Website memeriksa versi pesanan saat pengiriman. Pilih reward dari keranjang pesanan. Poin diperiksa kembali oleh website ketika transaksi diposting.
 5. Periksa **Riwayat** untuk konflik dan status koreksi. Revisi jumlah dan retur hanya tersedia untuk transaksi tersinkron dan akun yang punya izin penjualan. Rekap per tanggal WIB menampilkan transaksi perangkat serta angka website yang terakhir diterima.
-6. Untuk printer, pasangkan via pengaturan Android, beri izin Bluetooth, lalu pilih printer dan mode pemotong dari **Pengaturan** POS. Periksa struk fisik jika status pengiriman cetak tidak pasti.
+6. Setelah pairing Bluetooth Classic/SPP, buka **Pengaturan** POS, beri izin Bluetooth, pilih printer, dan jalankan **Tes Cetak**.
+7. Gunakan **Pengaturan → Keluar Akun** setelah menyelesaikan keranjang. Riwayat dan antrean tetap tersimpan. Transaksi tertunda dilanjutkan setelah kasir yang sama masuk kembali.
 
 ## Regression test
 

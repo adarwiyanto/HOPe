@@ -122,6 +122,11 @@ internal class DeviceGrant(context: Context) {
             .putString("token:$suffix", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
     }
 
+    fun clearToken(scope: CheckoutScope) = synchronized(lock) {
+        val suffix = "${scope.branchId}:${scope.cashierId}"
+        check(prefs.edit().remove("iv:$suffix").remove("token:$suffix").remove("iv").remove("token").commit())
+    }
+
     fun token(scope: CheckoutScope): String? = synchronized(lock) {
         val suffix = "${scope.branchId}:${scope.cashierId}"
         val value = prefs.getString("token:$suffix", null) ?: return@synchronized null
@@ -140,6 +145,10 @@ internal class DeviceGrant(context: Context) {
 
 
 internal class PosApi(private val device: DeviceGrant) {
+    suspend fun signOut(repository: PosRepository) = syncLock.withLock {
+        repository.signOut()?.let(device::clearToken)
+    }
+
     suspend fun login(username: String, password: String, repository: PosRepository) = syncLock.withLock {
         val body = JSONObject().put("device_id", device.deviceId()).put("username", username).put("password", password)
         val (status, result) = post("login", body.toString(), null)

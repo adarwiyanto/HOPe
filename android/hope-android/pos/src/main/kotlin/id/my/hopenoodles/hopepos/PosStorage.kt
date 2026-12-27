@@ -198,6 +198,7 @@ internal interface PosDao {
     @Upsert suspend fun saveCatalog(products: List<CatalogProduct>)
     @Upsert suspend fun saveSection(section: SyncSection)
     @Upsert suspend fun saveScope(scope: CheckoutScope)
+    @Query("DELETE FROM CheckoutScope") suspend fun clearScope()
     @Upsert suspend fun saveDraft(draft: PendingDraft)
     @Upsert suspend fun saveOrder(order: DraftOrder)
     @Upsert suspend fun saveReward(reward: DraftReward)
@@ -275,6 +276,16 @@ internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { ge
 
 internal class PosRepository(private val db: PosDatabase) {
     val dao = db.dao()
+
+    suspend fun signOut(): CheckoutScope? = db.withTransaction {
+        val scope = dao.scope() ?: return@withTransaction null
+        check(dao.draftSize() == 0 && dao.draftOrder() == null && dao.draftRewards().isEmpty()) {
+            "Selesaikan atau kosongkan keranjang sebelum keluar akun."
+        }
+        dao.clearDraftId()
+        dao.clearScope()
+        scope
+    }
 
     suspend fun requireRenewal(scope: CheckoutScope) = db.withTransaction {
         if (scope == dao.scope()) {
